@@ -503,10 +503,10 @@ export default function LibraryPage() {
             </button>
           </div>
           {products.length ? (
-            <div className="grid-4">
+            <div className="grid-5">
               {products.map((product) => (
                 <article key={product.id} className="aligned-card">
-                  <div className="art-thumb" style={{ margin: 0 }}>
+                  <div className="art-thumb product-art-thumb" style={{ margin: 0 }}>
                     <Artwork seed={product.seed} label={product.name} sublabel={product.description || '商品资料'} url={product.images[0]?.url} fit="contain" />
                   </div>
                   <div className="card-body-flex">
