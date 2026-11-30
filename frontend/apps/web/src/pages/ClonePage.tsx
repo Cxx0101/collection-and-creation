@@ -79,6 +79,9 @@ export default function ClonePage() {
   const [rendering, setRendering] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [draftTitle, setDraftTitle] = useState('')
+  const [productOpen, setProductOpen] = useState(false)
+  const [savingProduct, setSavingProduct] = useState(false)
+  const [productForm, setProductForm] = useState({ name: '', description: '', seed: 0 })
 
   const selectedProduct = products.find((product) => product.id === productId) || products[0] || null
   const effectiveSourceUrl = extractHttpUrl(sourceUrl) || sourceUrl.trim()
@@ -129,6 +132,31 @@ export default function ClonePage() {
       return
     }
     window.open(effectiveSourceUrl, '_blank', 'noopener,noreferrer')
+  }
+
+  const createProduct = async () => {
+    if (!productForm.name.trim()) {
+      toast('请输入商品名称', 'error')
+      return
+    }
+    setSavingProduct(true)
+    try {
+      const row = await post<Product>('/products', {
+        name: productForm.name.trim(),
+        description: productForm.description.trim(),
+        seed: productForm.seed,
+        images: [],
+      })
+      setProducts((current) => [row, ...current])
+      setProductId(row.id)
+      setProductOpen(false)
+      setProductForm({ name: '', description: '', seed: 0 })
+      toast('商品已创建并选中，可在资产库继续补充参考图', 'success')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '商品创建失败', 'error')
+    } finally {
+      setSavingProduct(false)
+    }
   }
 
   const analyze = async () => {
@@ -339,7 +367,12 @@ export default function ClonePage() {
           <>
             <div className="grid-2">
               <div className="field">
-                <span className="field-label">1. 选择要植入的自有商品</span>
+                <span className="field-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span>1. 选择要植入的自有商品</span>
+                  <button type="button" className="text-button" onClick={() => setProductOpen(true)}>
+                    + 新建商品
+                  </button>
+                </span>
                 <Select className="select" value={productId ?? ''} onChange={(event) => setProductId(Number(event.target.value) || null)}>
                   <option value="">不绑定商品，只复刻内容结构</option>
                   {products.map((product) => (
@@ -349,7 +382,11 @@ export default function ClonePage() {
                   ))}
                 </Select>
                 <span className="help-text">
-                  {selectedProduct ? selectedProduct.description || `${selectedProduct.images.length} 张商品参考图` : '未绑定商品时将以原爆款主体为参考。'}
+                  {selectedProduct
+                    ? selectedProduct.description || `${selectedProduct.images.length} 张商品参考图`
+                    : products.length
+                      ? '未绑定商品时将以原爆款主体为参考。'
+                      : '当前账号还没有商品资料，点「+ 新建商品」快速创建，或到资产库上传多图参考。'}
                 </span>
               </div>
               <div className="field">
@@ -621,6 +658,53 @@ export default function ClonePage() {
           ) : (
             <EmptyState>暂无复刻草稿。</EmptyState>
           )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={productOpen}
+        title="新建商品资料"
+        onClose={() => setProductOpen(false)}
+        footer={
+          <>
+            <button type="button" className="btn btn-outline" onClick={() => setProductOpen(false)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-accent" onClick={() => void createProduct()} disabled={savingProduct}>
+              {savingProduct ? '保存中…' : '创建并选中'}
+            </button>
+          </>
+        }
+      >
+        <div className="field">
+          <span className="field-label">商品名称</span>
+          <input
+            className="input"
+            value={productForm.name}
+            onChange={(event) => setProductForm((current) => ({ ...current, name: event.target.value }))}
+            placeholder="如：冰感原纱防晒衣"
+          />
+        </div>
+        <div className="field">
+          <span className="field-label">商品描述与核心卖点</span>
+          <textarea
+            className="textarea"
+            value={productForm.description}
+            onChange={(event) => setProductForm((current) => ({ ...current, description: event.target.value }))}
+            placeholder="版型、面料、使用场景与差异化卖点..."
+          />
+        </div>
+        <div className="field">
+          <span className="field-label">展示风格种子（0–5）</span>
+          <input
+            className="input tabular"
+            type="number"
+            min={0}
+            max={5}
+            value={productForm.seed}
+            onChange={(event) => setProductForm((current) => ({ ...current, seed: Number(event.target.value) }))}
+          />
+          <span className="help-text">保存后可在「资产 → 我的商品库」补充和排序商品参考图。</span>
         </div>
       </Modal>
 
