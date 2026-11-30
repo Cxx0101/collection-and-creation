@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { api, del } from '../api'
 import { useApp } from '../AppContext'
 import { ConfirmModal } from '../components'
 import type { StudioJob } from '../types'
 import {
-  CloneIcon,
   DownloadIcon,
   FolderIcon,
   GridIcon,
@@ -21,7 +20,6 @@ const NAV_ITEMS = [
   { id: 'home', label: '广场', to: '/', icon: GridIcon },
   { id: 'collect', label: '采集', to: '/collect', icon: DownloadIcon },
   { id: 'studio', label: '创作', to: '/studio', icon: StudioIcon },
-  { id: 'clone', label: '复刻', to: '/clone', icon: CloneIcon },
   { id: 'library', label: '资产', to: '/library', icon: FolderIcon },
   { id: 'credits', label: '积分', to: '/credits', icon: WalletIcon },
 ]
@@ -30,22 +28,11 @@ const MOBILE_ITEMS = [
   { id: 'home', label: '广场', to: '/', icon: GridIcon },
   { id: 'collect', label: '采集', to: '/collect', icon: DownloadIcon },
   { id: 'studio', label: '创作', to: '/studio', icon: StudioIcon },
-  { id: 'clone', label: '复刻', to: '/clone', icon: CloneIcon },
   { id: 'credits', label: '积分', to: '/credits', icon: WalletIcon },
 ]
 
 function navClass({ isActive }: { isActive: boolean }, base: string) {
   return `${base} ${isActive ? 'active' : ''}`
-}
-
-function activeRoot(pathname: string) {
-  if (pathname.startsWith('/collect')) return 'collect'
-  if (pathname.startsWith('/studio')) return 'studio'
-  if (pathname.startsWith('/clone')) return 'clone'
-  if (pathname.startsWith('/library')) return 'library'
-  if (pathname.startsWith('/credits')) return 'credits'
-  if (pathname.startsWith('/profile')) return 'profile'
-  return 'home'
 }
 
 function statusLabel(status: string) {
@@ -68,8 +55,6 @@ function canDeleteJob(status: string) {
 export default function AppLayout({ children }: { children?: ReactNode }) {
   const { user, logout, refreshUser, toast } = useApp()
   const navigate = useNavigate()
-  const location = useLocation()
-  const current = activeRoot(location.pathname)
   const [search, setSearch] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [jobs, setJobs] = useState<StudioJob[]>([])

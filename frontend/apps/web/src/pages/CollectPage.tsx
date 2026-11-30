@@ -399,7 +399,9 @@ export default function CollectPage() {
                   <button
                     type="button"
                     className="btn btn-accent btn-sm"
-                    onClick={() => navigate('/clone', { state: { sourceUrl: item.url, sourceItemId: item.id, mode: itemMode } })}
+                    onClick={() => navigate('/clone', {
+                      state: { sourceUrl: item.url, sourceTitle: item.title, sourcePlatform: item.platform, mode: itemMode },
+                    })}
                   >
                     {itemMode === 'photo' ? '图文复刻' : '视频复刻'}
                   </button>
@@ -421,7 +423,9 @@ export default function CollectPage() {
             }}>
               复制链接
             </button>
-            <button type="button" className="btn btn-accent" onClick={() => navigate('/clone', { state: { sourceUrl: detail.url, sourceItemId: detail.id } })}>
+            <button type="button" className="btn btn-accent" onClick={() => navigate('/clone', {
+              state: { sourceUrl: detail.url, sourceTitle: detail.title, sourcePlatform: detail.platform },
+            })}>
               立即去复刻
             </button>
           </>

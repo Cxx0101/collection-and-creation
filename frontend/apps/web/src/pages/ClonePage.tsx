@@ -5,8 +5,7 @@ import { useApp } from '../AppContext'
 import { Artwork } from '../Artwork'
 import { EmptyState, Modal } from '../components'
 import { Select } from '../Select'
-import { socialMetricsLine } from '../socialMetrics'
-import type { CollectionItem, CloneDraft, ModelCatalog, ModelOption, Product } from '../types'
+import type { CloneDraft, ModelCatalog, ModelOption, Product } from '../types'
 
 type CloneMode = 'video' | 'photo'
 type Scene = {
@@ -41,6 +40,12 @@ function guessPlatform(url: string) {
   return 'douyin'
 }
 
+function extractHttpUrl(value: string) {
+  const match = value.match(/https?:\/\/[^\s]+/i)
+  if (!match) return ''
+  return match[0].replace(/["'“”‘’)\]}】>,，。；;！!？?]+$/, '')
+}
+
 function modelLabel(model: ModelOption) {
   if (model.source === 'custom') return `自有接口 · ${model.displayName}（0 积分）`
   return `${model.providerName} ${model.displayName}（${model.credits} 积分/${model.unit}）`
@@ -49,13 +54,17 @@ function modelLabel(model: ModelOption) {
 export default function ClonePage() {
   const { toast, refreshUser, user } = useApp()
   const location = useLocation()
-  const incoming = (location.state || {}) as { sourceUrl?: string; sourceItemId?: number; mode?: CloneMode; prompt?: string }
+  const incoming = (location.state || {}) as {
+    sourceUrl?: string
+    sourceTitle?: string
+    sourcePlatform?: string
+    mode?: CloneMode
+  }
 
   const [mode, setMode] = useState<CloneMode>(incoming.mode === 'photo' ? 'photo' : 'video')
   const [step, setStep] = useState(1)
   const [sourceUrl, setSourceUrl] = useState(incoming.sourceUrl || '')
-  const [selectedItemId, setSelectedItemId] = useState<number | null>(incoming.sourceItemId ?? null)
-  const [items, setItems] = useState<CollectionItem[]>([])
+  const [sourceTitleHint, setSourceTitleHint] = useState(incoming.sourceTitle || '')
   const [products, setProducts] = useState<Product[]>([])
   const [productId, setProductId] = useState<number | null>(null)
   const [catalog, setCatalog] = useState<ModelCatalog>({ platform: [], custom: [] })
@@ -71,9 +80,8 @@ export default function ClonePage() {
   const [previewOpen, setPreviewOpen] = useState(false)
   const [draftTitle, setDraftTitle] = useState('')
 
-  const selectedItem = items.find((item) => item.id === selectedItemId) || null
   const selectedProduct = products.find((product) => product.id === productId) || products[0] || null
-  const effectiveSourceUrl = sourceUrl.trim() || selectedItem?.url || selectedItem?.externalId || ''
+  const effectiveSourceUrl = extractHttpUrl(sourceUrl) || sourceUrl.trim()
   const capability = mode === 'video' ? 'video' : 'image'
   const candidates = useMemo(
     () => [...catalog.platform, ...catalog.custom].filter((model) => model.capability === capability),
@@ -83,31 +91,19 @@ export default function ClonePage() {
 
   const load = useCallback(async () => {
     try {
-      const [collected, productList, catalogData, draftList] = await Promise.all([
-        api<CollectionItem[]>('/collection/items'),
+      const [productList, catalogData, draftList] = await Promise.all([
         api<Product[]>('/products'),
         api<ModelCatalog>('/models/catalog'),
         api<CloneDraft[]>('/clone/drafts'),
       ])
-      setItems(collected)
       setProducts(productList)
       setCatalog(catalogData)
       setDrafts(draftList)
-      if (!incoming.sourceItemId && !sourceUrl && collected[0]) {
-        setSelectedItemId(collected[0].id)
-      }
       if (!productList.some((row) => row.id === productId)) setProductId(productList[0]?.id ?? null)
-      if (incoming.sourceItemId && !sourceUrl) {
-        const item = collected.find((row) => row.id === incoming.sourceItemId)
-        if (item) {
-          setSourceUrl(item.url || item.externalId || `collect://${item.id}`)
-          setStep(2)
-        }
-      }
     } catch (error) {
       toast(error instanceof Error ? error.message : '复刻数据加载失败', 'error')
     }
-  }, [incoming.sourceItemId, productId, sourceUrl, toast])
+  }, [productId, toast])
 
   useEffect(() => {
     void load()
@@ -125,12 +121,19 @@ export default function ClonePage() {
     }
   }, [candidates, modelValue])
 
-  const sourceTitle = selectedItem?.title || (effectiveSourceUrl ? '已粘贴的爆款链接' : '尚未选择原爆款')
-  const platform = selectedItem?.platform || guessPlatform(effectiveSourceUrl)
+  const sourceTitle = sourceTitleHint || (effectiveSourceUrl ? '已粘贴的爆款链接' : '尚未填写原链接')
+  const platform = incoming.sourcePlatform || guessPlatform(effectiveSourceUrl)
+  const openSourceLink = () => {
+    if (!extractHttpUrl(effectiveSourceUrl)) {
+      toast('请先粘贴有效的原链接', 'error')
+      return
+    }
+    window.open(effectiveSourceUrl, '_blank', 'noopener,noreferrer')
+  }
 
   const analyze = async () => {
     if (!effectiveSourceUrl) {
-      toast('请先粘贴爆款链接或从采集库选用作品', 'error')
+      toast('请先粘贴爆款链接', 'error')
       return
     }
     setAnalyzing(true)
@@ -139,8 +142,8 @@ export default function ClonePage() {
         sourceUrl: effectiveSourceUrl,
         platform,
         mode,
-        title: selectedItem?.title || '',
-        summary: selectedItem?.description || '',
+        title: sourceTitleHint,
+        summary: '',
         product: selectedProduct?.name || '',
       })
       const normalized = data.scenes.map((scene, index) => ({
@@ -199,7 +202,7 @@ export default function ClonePage() {
 
   const loadDraft = (draft: CloneDraft) => {
     setSourceUrl(draft.sourceUrl || '')
-    setSelectedItemId(null)
+    setSourceTitleHint('')
     setDraftTitle(draft.title)
     setMode(draft.platform === 'xiaohongshu' ? 'photo' : mode)
     setDraftsOpen(false)
@@ -289,7 +292,7 @@ export default function ClonePage() {
 
       <div className="stepper">
         {[
-          ['选爆款或贴链接', '从个人采集库选取或直接粘贴链接'],
+          ['粘贴原爆款链接', '粘贴抖音 / 小红书 / TikTok 分享链接'],
           ['选商品与云端模型', '全云端多供应商自由选择与路径适配'],
           ['分镜脚本确认与生成', mode === 'video' ? '支持分镜微调、九宫格审核与存草稿' : '支持图文重算文案与存草稿'],
         ].map(([title, hint], index) => {
@@ -308,71 +311,28 @@ export default function ClonePage() {
 
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {step === 1 ? (
-          <>
-            <div className="field">
-              <span className="field-label">方式 A · 直接粘贴爆款分享链接</span>
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                <input
-                  className="input"
-                  style={{ flex: 1, minWidth: 260 }}
-                  value={sourceUrl}
-                  onChange={(event) => {
-                    setSourceUrl(event.target.value)
-                    setSelectedItemId(null)
-                  }}
-                  placeholder="粘贴抖音 / 小红书 / TikTok 分享链接，自动拉取原素材解析"
-                />
-                <button type="button" className="btn btn-primary" onClick={() => setStep(2)} disabled={!sourceUrl.trim()}>
-                  解析链接并进入下一步
-                </button>
-              </div>
+          <div className="field">
+            <span className="field-label">直接粘贴爆款分享链接</span>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <input
+                className="input"
+                style={{ flex: 1, minWidth: 260 }}
+                value={sourceUrl}
+                onChange={(event) => {
+                  setSourceUrl(event.target.value)
+                  setSourceTitleHint('')
+                }}
+                placeholder="粘贴抖音 / 小红书 / TikTok 分享链接或分享口令，系统自动提取链接"
+              />
+              <button type="button" className="btn btn-outline" onClick={openSourceLink} disabled={!extractHttpUrl(effectiveSourceUrl)}>
+                打开原链接 ↗
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => setStep(2)} disabled={!sourceUrl.trim()}>
+                解析链接并进入下一步
+              </button>
             </div>
-
-            <div className="field">
-              <span className="field-label">方式 B · 从您的个人采集库选择（共 {items.length} 条）</span>
-              {items.length ? (
-                <div className="grid-4">
-                  {items.slice(0, 8).map((item) => {
-                    const selected = item.id === selectedItemId
-                    const author = item.author || PLATFORM_LABELS[item.platform] || item.platform
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={`aligned-card clone-source-card ${selected ? 'selected' : ''}`}
-                        onClick={() => {
-                          if (selected) {
-                            setStep(2)
-                            return
-                          }
-                          setSelectedItemId(item.id)
-                          setSourceUrl('')
-                        }}
-                      >
-                        <div className="card-body-flex" style={{ gap: 9 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, width: '100%' }}>
-                            <span className="badge">{author.startsWith('@') ? author : `@${author}`}</span>
-                            <span className="badge badge-accent tabular">热度 {item.heat}</span>
-                          </div>
-                          <strong style={{ fontSize: 13.5, lineHeight: 1.45, minHeight: 40 }}>{item.title}</strong>
-                        </div>
-                        <div className="clone-source-footer">
-                          <span className="social-metrics-line tabular" style={{ margin: 0 }}>
-                            {socialMetricsLine(item.metrics, 'engagement')}
-                          </span>
-                          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--accent)', whiteSpace: 'nowrap' }}>
-                            {selected ? '已选中 · 下一步' : '选用并继续 →'}
-                          </span>
-                        </div>
-                      </button>
-                    )
-                  })}
-                </div>
-              ) : (
-                <EmptyState>采集库还没有作品。可先到「采集中心」按关键词抓取，也可以直接粘贴链接继续复刻。</EmptyState>
-              )}
-            </div>
-          </>
+            <span className="help-text">支持直接粘贴包含链接的分享口令，解析时会自动提取其中的原链接。</span>
+          </div>
         ) : null}
 
         {step === 2 ? (
@@ -432,6 +392,15 @@ export default function ClonePage() {
                 <div className="help-text" style={{ marginTop: 4 }}>
                   {PLATFORM_LABELS[platform] || platform}
                 </div>
+                <button
+                  type="button"
+                  className="text-button"
+                  style={{ padding: 0, marginTop: 8 }}
+                  onClick={openSourceLink}
+                  disabled={!extractHttpUrl(effectiveSourceUrl)}
+                >
+                  打开原链接 ↗
+                </button>
               </div>
               <div className="card" style={{ padding: 14 }}>
                 <div className="help-text">植入商品</div>
