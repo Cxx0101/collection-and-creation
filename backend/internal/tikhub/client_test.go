@@ -385,3 +385,105 @@ func TestXiaohongshuSearchExplainsUpstreamBadRequest(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestXiaohongshuSearchFallsBackToContentSquare(t *testing.T) {
+	var fallbackBody map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/v1/xiaohongshu/pgy/get_content_square" {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"detail": map[string]interface{}{
+					"code": 400, "request_id": "req-xhs-app-400",
+					"message_zh": "请求失败，请重试。",
+				},
+			})
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&fallbackBody); err != nil {
+			t.Errorf("decode fallback body: %v", err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"code": 200,
+			"data": map[string]interface{}{
+				"noteList": []interface{}{
+					map[string]interface{}{
+						"noteInfo": map[string]interface{}{
+							"noteId":          "pgy-note-1",
+							"title":           "冲锋衣内容广场笔记",
+							"noteType":        float64(2),
+							"noteLink":        "https://www.xiaohongshu.com/discovery/item/pgy-note-1?xsec_token=abc",
+							"noteImages":      []interface{}{map[string]interface{}{"imageUrl": "https://cdn.example.com/pgy-cover.jpg"}},
+							"videoUrl":        "https://cdn.example.com/pgy-video.mp4",
+							"videoDuration":   float64(42),
+							"notePublishTime": "2026-11-03 18:15:05",
+							"likeNum":         float64(1200),
+							"cmtNum":          float64(45),
+							"favNum":          float64(67),
+						},
+						"userInfo": map[string]interface{}{"nickName": "广场作者"},
+					},
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	client, err := New(Config{BaseURL: server.URL, APIKey: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.Search(context.Background(), "xiaohongshu", "冲锋衣", 1, 20, "video", 0)
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(result.Items) != 1 {
+		t.Fatalf("items = %#v", result.Items)
+	}
+	item := result.Items[0]
+	if item.ExternalID != "pgy-note-1" || item.Title != "冲锋衣内容广场笔记" ||
+		item.Author != "广场作者" || item.ContentType != "video" ||
+		item.CoverURL != "https://cdn.example.com/pgy-cover.jpg" ||
+		item.MediaURL != "https://cdn.example.com/pgy-video.mp4" || item.Duration != 42 {
+		t.Fatalf("item = %#v", item)
+	}
+	if item.PublishedAt == nil || item.Metrics["likes"] != 1200 ||
+		item.Metrics["comments"] != 45 || item.Metrics["saves"] != 67 {
+		t.Fatalf("item metrics = %#v", item)
+	}
+	if fallbackBody["biz_type"] != float64(1) || fallbackBody["page_num"] != float64(1) ||
+		fallbackBody["page_size"] != float64(34) || fallbackBody["search_word"] != "冲锋衣" ||
+		fallbackBody["note_type"] != float64(2) || fallbackBody["date_range"] != float64(30) {
+		t.Fatalf("fallback body = %#v", fallbackBody)
+	}
+}
+
+func TestXiaohongshuSearchReportsFallbackFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		requestID := "req-xhs-app-400"
+		if strings.Contains(r.URL.Path, "get_content_square") {
+			requestID = "req-xhs-pgy-400"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"detail": map[string]interface{}{
+				"code": 400, "request_id": requestID,
+				"message_zh": "请求失败，请重试。",
+			},
+		})
+	}))
+	defer server.Close()
+
+	client, err := New(Config{BaseURL: server.URL, APIKey: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Search(context.Background(), "xiaohongshu", "冲锋衣", 1, 20, "video", 0)
+	if err == nil || !strings.Contains(err.Error(), "TikHub 上游 HTTP 400") ||
+		!strings.Contains(err.Error(), "req-xhs-app-400") ||
+		!strings.Contains(err.Error(), "备用内容广场通道") ||
+		!strings.Contains(err.Error(), "req-xhs-pgy-400") {
+		t.Fatalf("err = %v", err)
+	}
+}

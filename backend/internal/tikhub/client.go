@@ -144,15 +144,20 @@ func (c *Client) Search(ctx context.Context, platform, keyword string, pages, li
 		}
 		if err != nil {
 			if platform == platformXiaohongshu {
+				fallback, fallbackErr := c.searchXiaohongshuFallback(ctx, keyword, pages, limit, contentType, days)
+				if fallbackErr == nil {
+					return fallback, nil
+				}
 				var apiErr *APIError
 				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
 					message := "小红书采集通道当前不可用（TikHub 上游 HTTP 400，本次未扣费），请稍后重试"
 					if apiErr.RequestID != "" {
 						message += "；请求 ID " + apiErr.RequestID
 					}
+					message += "；备用内容广场通道也失败：" + fallbackErr.Error()
 					return result, errors.New(message)
 				}
-				return result, fmt.Errorf("小红书搜索通道暂时不可用：%w", err)
+				return result, fmt.Errorf("小红书搜索通道暂时不可用：%w；备用内容广场通道：%v", err, fallbackErr)
 			}
 			return result, err
 		}
@@ -190,6 +195,94 @@ func (c *Client) Search(ctx context.Context, platform, keyword string, pages, li
 		}
 	}
 	return result, nil
+}
+
+func (c *Client) searchXiaohongshuFallback(
+	ctx context.Context, keyword string, pages, limit int, contentType string, days int,
+) (SearchResult, error) {
+	result := SearchResult{}
+	seen := map[string]Item{}
+	stagnant := 0
+	for pageRequest := 0; pageRequest < pages && len(seen) < limit; pageRequest++ {
+		body := map[string]interface{}{
+			"biz_type":    1,
+			"page_num":    pageRequest + 1,
+			"page_size":   34,
+			"search_word": keyword,
+			"date_range":  pgyDateRange(days),
+		}
+		if contentType == "video" {
+			body["note_type"] = 2
+		} else if contentType == "image" {
+			body["note_type"] = 1
+		}
+		payload, err := c.fetch(
+			ctx, http.MethodPost, "/api/v1/xiaohongshu/pgy/get_content_square", nil, body,
+		)
+		if err != nil {
+			return result, err
+		}
+		result.PagesFetched++
+		nested := payload
+		if inner, ok := payload["data"].(map[string]interface{}); ok {
+			nested = inner
+		}
+		noteList, _ := nested["noteList"].([]interface{})
+		if len(noteList) == 0 {
+			if len(seen) == 0 {
+				return result, errors.New("内容广场未返回可用内容")
+			}
+			break
+		}
+		before := len(seen)
+		for _, raw := range noteList {
+			entry, ok := raw.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			item, ok := normalizeXiaohongshuPGY(entry)
+			if !ok {
+				continue
+			}
+			if days > 0 && item.PublishedAt != nil && time.Since(*item.PublishedAt) > time.Duration(days)*24*time.Hour {
+				continue
+			}
+			if _, exists := seen[item.ExternalID]; !exists {
+				seen[item.ExternalID] = item
+			}
+			if len(seen) >= limit {
+				break
+			}
+		}
+		if len(seen) == before {
+			stagnant++
+		} else {
+			stagnant = 0
+		}
+		if stagnant >= 2 || len(noteList) < 34 {
+			break
+		}
+	}
+	if len(seen) == 0 {
+		return result, errors.New("内容广场未返回可用内容")
+	}
+	result.Items = itemsFromSeen(seen, limit)
+	return result, nil
+}
+
+func pgyDateRange(days int) int {
+	switch {
+	case days <= 0:
+		return 30
+	case days <= 3:
+		return 3
+	case days <= 7:
+		return 7
+	case days <= 14:
+		return 14
+	default:
+		return 30
+	}
 }
 
 func retryableTikhubError(err error) bool {
@@ -869,6 +962,45 @@ func normalizeXiaohongshu(value map[string]interface{}) (Item, bool) {
 		CoverURL: firstURL(cover), MediaURL: mediaURL, ContentType: contentType,
 		Duration: duration, PublishedAt: published, Heat: heatFromMetrics(metrics),
 		Metrics: metrics, Raw: value,
+	}, true
+}
+
+func normalizeXiaohongshuPGY(value map[string]interface{}) (Item, bool) {
+	note, _ := value["noteInfo"].(map[string]interface{})
+	user, _ := value["userInfo"].(map[string]interface{})
+	if note == nil {
+		return Item{}, false
+	}
+	id := firstString(note, "noteId", "note_id", "id")
+	title := firstString(note, "title", "display_title")
+	if id == "" || strings.TrimSpace(title) == "" {
+		return Item{}, false
+	}
+	contentType := "image"
+	mediaURL := ""
+	duration := 0
+	if int(numberValue(firstAny(note, "noteType", "note_type"))) == 2 || firstString(note, "videoUrl") != "" {
+		contentType = "video"
+		mediaURL = firstURL(note["videoUrl"])
+		duration = int(numberValue(note["videoDuration"]))
+	}
+	metrics := map[string]int64{
+		"likes":    metricNumber(note["likeNum"]),
+		"comments": metricNumber(note["cmtNum"]),
+		"saves":    metricNumber(note["favNum"]),
+		"shares":   0,
+	}
+	sourceURL := firstString(note, "noteLink")
+	if sourceURL == "" {
+		sourceURL = "https://www.xiaohongshu.com/explore/" + id
+	}
+	return Item{
+		ExternalID: id, Title: title, Description: title,
+		Author: firstString(user, "nickName", "nickname", "nick_name"),
+		URL:    sourceURL, CoverURL: firstURL(note["noteImages"]), MediaURL: mediaURL,
+		ContentType: contentType, Duration: duration,
+		PublishedAt: parseTimeText(firstString(note, "notePublishTime")),
+		Heat:        heatFromMetrics(metrics), Metrics: metrics, Raw: value,
 	}, true
 }
 

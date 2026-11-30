@@ -369,7 +369,7 @@ export default function CollectPage() {
             const itemMode = item.contentType === 'image' || (!item.contentType && item.platform === 'xiaohongshu') ? 'photo' : 'video'
             return (
               <article className="aligned-card" key={item.id}>
-                <div className="art-thumb">
+                <div className="art-thumb collect-art-thumb">
                   <Artwork
                     seed={item.seed}
                     label={item.author ? `@${item.author.replace(/^@/, '')}` : '@热门创作者'}
@@ -429,7 +429,7 @@ export default function CollectPage() {
       }>
         {detail ? (
           <>
-            <div className="art-thumb" style={{ marginBottom: 0 }}>
+            <div className="art-thumb collect-art-thumb" style={{ marginBottom: 0 }}>
               <Artwork seed={detail.seed} label={detail.title} sublabel={detail.author} url={detail.coverUrl} />
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 10 }} className="tabular">
