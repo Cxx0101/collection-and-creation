@@ -5,6 +5,7 @@ import { useApp } from '../AppContext'
 import { ConfirmModal } from '../components'
 import type { StudioJob } from '../types'
 import {
+  CloneIcon,
   DownloadIcon,
   FolderIcon,
   GridIcon,
@@ -20,6 +21,7 @@ const NAV_ITEMS = [
   { id: 'home', label: '广场', to: '/', icon: GridIcon },
   { id: 'collect', label: '采集', to: '/collect', icon: DownloadIcon },
   { id: 'studio', label: '创作', to: '/studio', icon: StudioIcon },
+  { id: 'clone', label: '复刻', to: '/clone', icon: CloneIcon },
   { id: 'library', label: '资产', to: '/library', icon: FolderIcon },
   { id: 'credits', label: '积分', to: '/credits', icon: WalletIcon },
 ]
@@ -28,6 +30,7 @@ const MOBILE_ITEMS = [
   { id: 'home', label: '广场', to: '/', icon: GridIcon },
   { id: 'collect', label: '采集', to: '/collect', icon: DownloadIcon },
   { id: 'studio', label: '创作', to: '/studio', icon: StudioIcon },
+  { id: 'clone', label: '复刻', to: '/clone', icon: CloneIcon },
   { id: 'credits', label: '积分', to: '/credits', icon: WalletIcon },
 ]
 
@@ -219,9 +222,26 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
                     {job.status === 'cancelled' ? (
                       <div className="help-text">任务已取消，冻结积分已原路退回。</div>
                     ) : null}
-                    {canDeleteJob(job.status) ? (
+                    {job.tool === 'clone_analyze' || canDeleteJob(job.status) ? (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2 }}>
-                        {job.status === 'succeeded' && job.resultCount > 0 ? (
+                        {job.tool === 'clone_analyze' ? (
+                          <button
+                            type="button"
+                            className="text-button"
+                            style={{ padding: 0 }}
+                            onClick={() => {
+                              setDrawerOpen(false)
+                              navigate('/clone', { state: { analyzeJobId: job.id } })
+                            }}
+                          >
+                            {job.status === 'succeeded'
+                              ? '进入解析页 →'
+                              : job.status === 'failed' || job.status === 'cancelled'
+                                ? '返回解析页重试 →'
+                                : '查看解析进度 →'}
+                          </button>
+                        ) : null}
+                        {job.tool !== 'clone_analyze' && job.status === 'succeeded' && job.resultCount > 0 ? (
                           <button
                             type="button"
                             className="text-button"
@@ -234,14 +254,16 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
                             查看 {job.resultCount} 个产物 →
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          className="btn btn-danger-outline btn-sm"
-                          style={{ marginLeft: 'auto' }}
-                          onClick={() => setDeleteJob(job)}
-                        >
-                          删除
-                        </button>
+                        {canDeleteJob(job.status) ? (
+                          <button
+                            type="button"
+                            className="btn btn-danger-outline btn-sm"
+                            style={{ marginLeft: 'auto' }}
+                            onClick={() => setDeleteJob(job)}
+                          >
+                            删除
+                          </button>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>

@@ -70,6 +70,7 @@ export type Asset = {
   source: string
   size: string
   url: string
+  objectKey?: string
   seed: number
   createdAt: string
 }

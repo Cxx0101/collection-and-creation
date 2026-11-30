@@ -138,10 +138,22 @@ func jsonObjectText(value string) string {
 func decodeModelJSON(value string, target interface{}) error {
 	text := jsonObjectText(value)
 	if !json.Valid([]byte(text)) {
-		return errors.New("模型输出不是有效 JSON，请重试")
+		return fmt.Errorf("模型输出不是有效 JSON，请重试（收到 %d 字，开头：%s）",
+			len([]rune(text)), previewRunes(text, 60))
 	}
 	if err := json.Unmarshal([]byte(text), target); err != nil {
 		return errors.New("模型输出结构不正确，请重试")
 	}
 	return nil
+}
+
+func previewRunes(value string, limit int) string {
+	runes := []rune(strings.Join(strings.Fields(value), " "))
+	if len(runes) == 0 {
+		return "空"
+	}
+	if len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return string(runes)
 }

@@ -93,6 +93,8 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 			authed.GET("/profile/egress-ip", s.EgressIP)
 
 			authed.GET("/clone/drafts", s.ListCloneDrafts)
+			authed.GET("/clone/records", s.ListCloneRecords)
+			authed.POST("/clone/records/:id/retry-caption", s.RetryClonePhotoCaption)
 			authed.POST("/clone/drafts", s.CreateCloneDraft)
 			authed.PUT("/clone/drafts/:id", s.UpdateCloneDraft)
 			authed.DELETE("/clone/drafts/:id", s.DeleteCloneDraft)

@@ -4,6 +4,7 @@ import { AppProvider, useApp } from './AppContext'
 import { LoadingScreen, ToastHost } from './components'
 import AppLayout from './layout/AppLayout'
 import AuthPage from './pages/AuthPage'
+import CloneHistoryPage from './pages/CloneHistory'
 import ClonePage from './pages/ClonePage'
 import CollectPage from './pages/CollectPage'
 import CreditsPage from './pages/CreditsPage'
@@ -88,6 +89,7 @@ function AppRoutes() {
           <Route path="collect" element={<CollectPage />} />
           <Route path="studio" element={<StudioPage />} />
           <Route path="clone" element={<ClonePage />} />
+          <Route path="clone/history/:mode?" element={<CloneHistoryPage />} />
           <Route path="library" element={<LibraryPage />} />
           <Route path="credits" element={<CreditsPage />} />
           <Route path="profile" element={<ProfilePage />} />

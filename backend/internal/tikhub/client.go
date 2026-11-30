@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -46,6 +47,7 @@ type Item struct {
 type SearchResult struct {
 	Items        []Item
 	PagesFetched int
+	Note         string
 }
 
 type APIError struct {
@@ -129,12 +131,12 @@ func (c *Client) Search(ctx context.Context, platform, keyword string, pages, li
 
 	for pageRequest := 0; pageRequest < pages && len(seen) < limit; pageRequest++ {
 		payload, err := c.searchPage(ctx, platform, keyword, page, offset, contentType, days, searchID, backtrace, searchSessionID)
-		if err != nil && platform == platformXiaohongshu && retryableTikhubError(err) {
-			for attempt := 1; attempt <= 2; attempt++ {
+		if err != nil && retryableTikhubError(err) {
+			for attempt := 1; attempt <= 3; attempt++ {
 				select {
 				case <-ctx.Done():
 					return result, ctx.Err()
-				case <-time.After(time.Duration(attempt) * 700 * time.Millisecond):
+				case <-time.After(time.Duration(attempt) * 900 * time.Millisecond):
 				}
 				payload, err = c.searchPage(ctx, platform, keyword, page, offset, contentType, days, searchID, backtrace, searchSessionID)
 				if err == nil {
@@ -143,38 +145,28 @@ func (c *Client) Search(ctx context.Context, platform, keyword string, pages, li
 			}
 		}
 		if err != nil {
+			if len(seen) > 0 {
+				result.Items = itemsFromSeen(seen, limit)
+				result.Note = fmt.Sprintf("已采集 %d 条后中断：%v", len(result.Items), err)
+				return result, nil
+			}
 			if platform == platformXiaohongshu {
-				fallback, fallbackErr := c.searchXiaohongshuFallback(ctx, keyword, pages, limit, contentType, days)
-				if fallbackErr == nil {
-					return fallback, nil
-				}
 				var apiErr *APIError
 				if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
 					message := "小红书采集通道当前不可用（TikHub 上游 HTTP 400，本次未扣费），请稍后重试"
 					if apiErr.RequestID != "" {
 						message += "；请求 ID " + apiErr.RequestID
 					}
-					message += "；备用内容广场通道也失败：" + fallbackErr.Error()
 					return result, errors.New(message)
 				}
-				return result, fmt.Errorf("小红书搜索通道暂时不可用：%w；备用内容广场通道：%v", err, fallbackErr)
+				return result, fmt.Errorf("小红书搜索通道暂时不可用：%w", err)
 			}
 			return result, err
 		}
 		result.PagesFetched++
 		candidates := extractItems(platform, payload, contentType)
 		before := len(seen)
-		for _, item := range candidates {
-			if item.ExternalID == "" {
-				continue
-			}
-			if days > 0 && item.PublishedAt != nil && time.Since(*item.PublishedAt) > time.Duration(days)*24*time.Hour {
-				continue
-			}
-			if _, exists := seen[item.ExternalID]; !exists {
-				seen[item.ExternalID] = item
-			}
-		}
+		mergeItems(seen, candidates, days)
 		if len(seen) == before {
 			stagnant++
 		} else {
@@ -188,101 +180,8 @@ func (c *Client) Search(ctx context.Context, platform, keyword string, pages, li
 			break
 		}
 	}
-	for _, item := range seen {
-		result.Items = append(result.Items, item)
-		if len(result.Items) >= limit {
-			break
-		}
-	}
-	return result, nil
-}
-
-func (c *Client) searchXiaohongshuFallback(
-	ctx context.Context, keyword string, pages, limit int, contentType string, days int,
-) (SearchResult, error) {
-	result := SearchResult{}
-	seen := map[string]Item{}
-	stagnant := 0
-	for pageRequest := 0; pageRequest < pages && len(seen) < limit; pageRequest++ {
-		body := map[string]interface{}{
-			"biz_type":    1,
-			"page_num":    pageRequest + 1,
-			"page_size":   34,
-			"search_word": keyword,
-			"date_range":  pgyDateRange(days),
-		}
-		if contentType == "video" {
-			body["note_type"] = 2
-		} else if contentType == "image" {
-			body["note_type"] = 1
-		}
-		payload, err := c.fetch(
-			ctx, http.MethodPost, "/api/v1/xiaohongshu/pgy/get_content_square", nil, body,
-		)
-		if err != nil {
-			return result, err
-		}
-		result.PagesFetched++
-		nested := payload
-		if inner, ok := payload["data"].(map[string]interface{}); ok {
-			nested = inner
-		}
-		noteList, _ := nested["noteList"].([]interface{})
-		if len(noteList) == 0 {
-			if len(seen) == 0 {
-				return result, errors.New("内容广场未返回可用内容")
-			}
-			break
-		}
-		before := len(seen)
-		for _, raw := range noteList {
-			entry, ok := raw.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			item, ok := normalizeXiaohongshuPGY(entry)
-			if !ok {
-				continue
-			}
-			if days > 0 && item.PublishedAt != nil && time.Since(*item.PublishedAt) > time.Duration(days)*24*time.Hour {
-				continue
-			}
-			if _, exists := seen[item.ExternalID]; !exists {
-				seen[item.ExternalID] = item
-			}
-			if len(seen) >= limit {
-				break
-			}
-		}
-		if len(seen) == before {
-			stagnant++
-		} else {
-			stagnant = 0
-		}
-		if stagnant >= 2 || len(noteList) < 34 {
-			break
-		}
-	}
-	if len(seen) == 0 {
-		return result, errors.New("内容广场未返回可用内容")
-	}
 	result.Items = itemsFromSeen(seen, limit)
 	return result, nil
-}
-
-func pgyDateRange(days int) int {
-	switch {
-	case days <= 0:
-		return 30
-	case days <= 3:
-		return 3
-	case days <= 7:
-		return 7
-	case days <= 14:
-		return 14
-	default:
-		return 30
-	}
 }
 
 func retryableTikhubError(err error) bool {
@@ -290,7 +189,8 @@ func retryableTikhubError(err error) bool {
 	if !errors.As(err, &apiErr) {
 		return false
 	}
-	return apiErr.StatusCode == http.StatusRequestTimeout ||
+	return apiErr.StatusCode == http.StatusBadRequest ||
+		apiErr.StatusCode == http.StatusRequestTimeout ||
 		apiErr.StatusCode == http.StatusTooManyRequests ||
 		apiErr.StatusCode >= 500
 }
@@ -307,6 +207,9 @@ func (c *Client) searchDouyin(
 		if imageErr == nil && len(imageResult.Items) > 0 {
 			return imageResult, nil
 		}
+		if len(result.Items) > 0 {
+			return result, nil
+		}
 		if err != nil && imageErr != nil {
 			return SearchResult{}, fmt.Errorf("抖音图文搜索接口均未返回内容：V2：%v；图文搜索：%v", err, imageErr)
 		}
@@ -322,6 +225,9 @@ func (c *Client) searchDouyin(
 	var failures []string
 	result, err := c.searchDouyinV2(ctx, keyword, pages, limit, contentType, days)
 	if err == nil && len(result.Items) > 0 {
+		return result, nil
+	}
+	if len(result.Items) > 0 {
 		return result, nil
 	}
 	if err != nil {
@@ -385,11 +291,16 @@ func (c *Client) searchDouyinV2(
 			},
 		)
 		if err != nil {
+			if len(seen) > 0 {
+				result.Items = itemsFromSeen(seen, limit)
+				result.Note = fmt.Sprintf("已采集 %d 条后中断：%v", len(result.Items), err)
+				return result, nil
+			}
 			return result, err
 		}
 		result.PagesFetched++
 		before := len(seen)
-		mergeItems(seen, extractItems(platformDouyin, payload, wantedType), days, limit)
+		mergeItems(seen, extractItems(platformDouyin, payload, wantedType), days)
 		if len(seen) == before {
 			stagnant++
 		} else {
@@ -441,7 +352,7 @@ func (c *Client) searchDouyinV5(
 		}
 		result.PagesFetched++
 		before := len(seen)
-		mergeItems(seen, extractItems(platformDouyin, payload, "video"), days, limit)
+		mergeItems(seen, extractItems(platformDouyin, payload, "video"), days)
 		if len(seen) == before {
 			stagnant++
 		} else {
@@ -477,7 +388,7 @@ func (c *Client) searchDouyinV4(
 		}
 		result.PagesFetched++
 		before := len(seen)
-		mergeItems(seen, extractItems(platformDouyin, payload, "video"), days, limit)
+		mergeItems(seen, extractItems(platformDouyin, payload, "video"), days)
 		if len(seen) >= limit {
 			break
 		}
@@ -525,7 +436,7 @@ func (c *Client) searchDouyinV3(
 		return SearchResult{}, err
 	}
 	seen := map[string]Item{}
-	mergeItems(seen, extractItems(platformDouyin, payload, "video"), days, limit)
+	mergeItems(seen, extractItems(platformDouyin, payload, "video"), days)
 	return SearchResult{Items: itemsFromSeen(seen, limit), PagesFetched: 1}, nil
 }
 
@@ -542,14 +453,14 @@ func (c *Client) searchDouyinImages(
 		return SearchResult{}, err
 	}
 	seen := map[string]Item{}
-	mergeItems(seen, extractItems(platformDouyin, payload, "image"), days, limit)
+	mergeItems(seen, extractItems(platformDouyin, payload, "image"), days)
 	if len(seen) == 0 {
 		return SearchResult{}, errors.New("抖音图文搜索未返回可用内容")
 	}
 	return SearchResult{Items: itemsFromSeen(seen, limit), PagesFetched: 1}, nil
 }
 
-func mergeItems(seen map[string]Item, candidates []Item, days, limit int) {
+func mergeItems(seen map[string]Item, candidates []Item, days int) {
 	for _, item := range candidates {
 		if item.ExternalID == "" {
 			continue
@@ -557,11 +468,9 @@ func mergeItems(seen map[string]Item, candidates []Item, days, limit int) {
 		if days > 0 && item.PublishedAt != nil && time.Since(*item.PublishedAt) > time.Duration(days)*24*time.Hour {
 			continue
 		}
-		if _, exists := seen[item.ExternalID]; !exists {
+		previous, exists := seen[item.ExternalID]
+		if !exists || completeness(item) > completeness(previous) {
 			seen[item.ExternalID] = item
-		}
-		if len(seen) >= limit {
-			return
 		}
 	}
 }
@@ -570,9 +479,16 @@ func itemsFromSeen(seen map[string]Item, limit int) []Item {
 	items := make([]Item, 0, len(seen))
 	for _, item := range seen {
 		items = append(items, item)
-		if len(items) >= limit {
-			break
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		left, right := engagementScore(items[i].Metrics), engagementScore(items[j].Metrics)
+		if left != right {
+			return left > right
 		}
+		return items[i].ExternalID < items[j].ExternalID
+	})
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
 	}
 	return items
 }
@@ -675,6 +591,8 @@ func (c *Client) searchPage(
 		query.Set("note_type", noteType)
 		query.Set("sort_type", "general")
 		query.Set("time_filter", timeFilter(days))
+		query.Set("source", "explore_feed")
+		query.Set("ai_mode", "0")
 		if searchID != "" {
 			query.Set("search_id", searchID)
 		}
@@ -861,6 +779,14 @@ func normalizeDouyin(value map[string]interface{}) (Item, bool) {
 	}
 	imageInfo, _ := value["image_post_info"].(map[string]interface{})
 	images := firstAny(value, "images", "Images")
+	if !hasInteractionData(statistics,
+		"digg_count", "DiggCount", "like_count", "likes",
+		"comment_count", "CommentCount", "comments_count",
+		"collect_count", "CollectCount", "collectCount",
+		"share_count", "ShareCount", "shareCount",
+	) && metrics["likes"] == 0 && imageInfo == nil && images == nil {
+		return Item{}, false
+	}
 	isPhoto := boolValue(firstAny(value, "IsPhoto", "is_photo"))
 	isImage := imageInfo != nil || images != nil || (isPhoto != nil && *isPhoto) ||
 		numberValue(firstAny(value, "aweme_type", "AwemeType", "media_type")) == 68
@@ -890,14 +816,11 @@ func normalizeDouyin(value map[string]interface{}) (Item, bool) {
 		firstURL(firstAny(video, "cover", "Cover", "origin_cover")),
 		firstString(value, "thumbnail", "Thumbnail"),
 	)
-	sourceURL := firstString(value, "share_url", "ShareUrl", "url", "URL")
-	if sourceURL == "" {
-		resource := "video"
-		if isImage {
-			resource = "note"
-		}
-		sourceURL = "https://www.douyin.com/" + resource + "/" + id
+	resource := "video"
+	if isImage {
+		resource = "note"
 	}
+	sourceURL := "https://www.douyin.com/" + resource + "/" + id
 	publishedAt := unixTime(firstAny(value, "create_time", "CreateTime", "publish_time", "createTime"))
 	if publishedAt == nil {
 		publishedAt = parseTimeText(firstString(value, "createTime", "CreateTime"))
@@ -928,12 +851,32 @@ func normalizeXiaohongshu(value map[string]interface{}) (Item, bool) {
 	if id == "" || (strings.TrimSpace(title) == "" && strings.TrimSpace(description) == "") {
 		return Item{}, false
 	}
-	if title == "" {
-		title = firstLine(description, 300)
-	}
 	user, _ := card["user"].(map[string]interface{})
 	interact, _ := card["interact_info"].(map[string]interface{})
 	video, _ := card["video"].(map[string]interface{})
+	if video == nil {
+		video, _ = card["video_info_v2"].(map[string]interface{})
+	}
+	if !isXiaohongshuNote(card, video) {
+		return Item{}, false
+	}
+	if interact == nil {
+		interact = map[string]interface{}{}
+		for _, key := range []string{
+			"liked_count", "like_count", "comment_count", "comments_count",
+			"collected_count", "collect_count", "share_count", "shared_count",
+		} {
+			if found, ok := card[key]; ok {
+				interact[key] = found
+			}
+		}
+	}
+	if title == "" {
+		title = firstLine(description, 300)
+	}
+	if description == "" {
+		description = title
+	}
 	metrics := map[string]int64{
 		"likes":    metricNumber(firstAny(interact, "liked_count", "like_count")),
 		"comments": metricNumber(firstAny(interact, "comment_count", "comments_count")),
@@ -945,15 +888,20 @@ func normalizeXiaohongshu(value map[string]interface{}) (Item, bool) {
 	if video != nil {
 		contentType = "video"
 		mediaURL = firstURL(video["media"])
+		if mediaURL == "" {
+			mediaURL = firstURL(video)
+		}
+	} else if noteType := strings.ToLower(firstString(card, "type", "note_type")); noteType == "video" || noteType == "video_note" {
+		contentType = "video"
 	}
-	cover := firstAny(card, "cover", "images_list")
+	cover := firstAny(card, "cover", "images_list", "image_list")
 	published := unixTime(firstAny(card, "time", "create_time", "publish_time", "timestamp"))
 	duration := int(numberValue(firstAny(video, "duration", "duration_ms", "duration_millis")))
 	if duration > 1000 {
 		duration = int(math.Round(float64(duration) / 1000))
 	}
 	sourceURL := "https://www.xiaohongshu.com/explore/" + id
-	if token := firstString(value, "xsec_token"); token != "" {
+	if token := firstNonEmpty(firstString(value, "xsec_token"), firstString(card, "xsec_token")); token != "" {
 		sourceURL += "?xsec_token=" + url.QueryEscape(token)
 	}
 	return Item{
@@ -965,43 +913,35 @@ func normalizeXiaohongshu(value map[string]interface{}) (Item, bool) {
 	}, true
 }
 
-func normalizeXiaohongshuPGY(value map[string]interface{}) (Item, bool) {
-	note, _ := value["noteInfo"].(map[string]interface{})
-	user, _ := value["userInfo"].(map[string]interface{})
-	if note == nil {
-		return Item{}, false
+func isXiaohongshuNote(card map[string]interface{}, video map[string]interface{}) bool {
+	if video != nil {
+		return true
 	}
-	id := firstString(note, "noteId", "note_id", "id")
-	title := firstString(note, "title", "display_title")
-	if id == "" || strings.TrimSpace(title) == "" {
-		return Item{}, false
+	switch strings.ToLower(firstString(card, "type", "note_type")) {
+	case "video", "video_note", "normal", "image", "image_note", "普通笔记":
+		return true
 	}
-	contentType := "image"
-	mediaURL := ""
-	duration := 0
-	if int(numberValue(firstAny(note, "noteType", "note_type"))) == 2 || firstString(note, "videoUrl") != "" {
-		contentType = "video"
-		mediaURL = firstURL(note["videoUrl"])
-		duration = int(numberValue(note["videoDuration"]))
+	for _, key := range []string{"images_list", "image_list", "cover"} {
+		if firstURL(card[key]) != "" {
+			return true
+		}
 	}
-	metrics := map[string]int64{
-		"likes":    metricNumber(note["likeNum"]),
-		"comments": metricNumber(note["cmtNum"]),
-		"saves":    metricNumber(note["favNum"]),
-		"shares":   0,
+	for _, key := range []string{"image_post_info", "imagePost", "photoModeImageInfo"} {
+		post, _ := card[key].(map[string]interface{})
+		if post != nil && firstAny(post, "images", "imageList") != nil {
+			return true
+		}
 	}
-	sourceURL := firstString(note, "noteLink")
-	if sourceURL == "" {
-		sourceURL = "https://www.xiaohongshu.com/explore/" + id
+	return false
+}
+
+func hasInteractionData(values map[string]interface{}, keys ...string) bool {
+	for _, key := range keys {
+		if _, ok := values[key]; ok {
+			return true
+		}
 	}
-	return Item{
-		ExternalID: id, Title: title, Description: title,
-		Author: firstString(user, "nickName", "nickname", "nick_name"),
-		URL:    sourceURL, CoverURL: firstURL(note["noteImages"]), MediaURL: mediaURL,
-		ContentType: contentType, Duration: duration,
-		PublishedAt: parseTimeText(firstString(note, "notePublishTime")),
-		Heat:        heatFromMetrics(metrics), Metrics: metrics, Raw: value,
-	}, true
+	return false
 }
 
 func normalizeTikTok(value map[string]interface{}) (Item, bool) {
@@ -1093,13 +1033,13 @@ func advancePage(
 			if value := firstString(source, "search_session_id"); value != "" {
 				*searchSessionID = value
 			}
-			if next := int(numberValue(source["next_page"])); next > *page && next <= 200 {
+			if next := int(numberValue(source["next_page"])); next > *page && next <= 100 {
 				*page = next
 				return true, false
 			}
 		}
 		(*page)++
-		return true, false
+		return *page <= 100, *page > 100
 	}
 	sources := []map[string]interface{}{nested, data}
 	for _, source := range sources {
@@ -1167,10 +1107,17 @@ func completeness(item Item) int {
 	return score
 }
 
-func heatFromMetrics(metrics map[string]int64) int {
-	score := 30000*float64(metrics["likes"]) + 1200*float64(metrics["comments"]) +
+func engagementScore(metrics map[string]int64) float64 {
+	return 30000*float64(metrics["likes"]) + 1200*float64(metrics["comments"]) +
 		10000*float64(metrics["saves"]) + 3500*float64(metrics["shares"])
-	heat := 100 * (1 - math.Exp(-score/160000))
+}
+
+func heatFromMetrics(metrics map[string]int64) int {
+	score := engagementScore(metrics)
+	if score <= 0 {
+		return 0
+	}
+	heat := 12 * math.Log10(1+score/1000)
 	if heat < 1 {
 		return 1
 	}

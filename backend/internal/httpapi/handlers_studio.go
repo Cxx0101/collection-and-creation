@@ -15,6 +15,7 @@ import (
 
 var toolDisplayNames = map[string]string{
 	"image": "图片生成", "video": "视频生成", "product": "产品图生视频", "article": "公众号文章",
+	"clone_analyze":   "爆款结构解析",
 	"image_variation": "相似图裂变", "similar": "相似图裂变",
 	"scene_variation": "场景裂变", "pose_variation": "姿势裂变",
 	"print_extract": "印花提取", "virtual_try_on": "AI 穿衣", "apparel_set": "服装套图",
@@ -43,6 +44,10 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 	req.Tool = strings.TrimSpace(req.Tool)
 	if _, ok := toolDisplayNames[req.Tool]; !ok {
 		Fail(c, 400, "不支持的创作能力")
+		return
+	}
+	if req.Tool == "clone_analyze" {
+		Fail(c, 400, "请从爆款复刻工作台发起结构解析")
 		return
 	}
 	if toolRequiresPrompt(req.Tool) && strings.TrimSpace(req.Prompt) == "" {
@@ -310,7 +315,7 @@ func jobBizType(tool string) string {
 	switch tool {
 	case "video", "product", "clone_video":
 		return "video_generate"
-	case "article":
+	case "article", "clone_analyze":
 		return "understanding"
 	case "clone_photo":
 		return "image_generate"

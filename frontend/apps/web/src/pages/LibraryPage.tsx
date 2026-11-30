@@ -427,7 +427,7 @@ export default function LibraryPage() {
                 return (
                   <article key={asset.id} className="aligned-card" style={{ borderColor: checked ? 'var(--accent)' : undefined, background: checked ? 'var(--accent-soft)' : undefined }}>
                     <div
-                      className={`art-thumb${previewable ? ' is-previewable' : ''}`}
+                      className={`art-thumb${asset.kind === 'video' ? ' video-art-thumb' : ''}${previewable ? ' is-previewable' : ''}`}
                       role={previewable ? 'button' : undefined}
                       tabIndex={previewable ? 0 : undefined}
                       aria-label={previewable ? `查看「${asset.name}」大图` : undefined}

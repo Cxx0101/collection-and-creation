@@ -208,22 +208,20 @@ export default function CollectPage() {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 14, alignItems: 'end' }}>
           <div className="field">
             <span className="field-label">目标平台</span>
-            <div className="chip-row" style={{ minHeight: 40 }}>
+            <Select
+              className="select"
+              value={platform}
+              onChange={(event) => {
+                setPlatform(event.target.value)
+                setDays('0')
+              }}
+            >
               {platforms.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className={`chip ${platform === item.id ? 'active' : ''}`}
-                  style={{ height: 40, padding: '0 15px', borderRadius: 10 }}
-                  onClick={() => {
-                    setPlatform(item.id)
-                    setDays('0')
-                  }}
-                >
+                <option key={item.id} value={item.id}>
                   {item.label}
-                </button>
+                </option>
               ))}
-            </div>
+            </Select>
           </div>
           <div className="field">
             <span className="field-label">作品形态</span>
@@ -270,17 +268,17 @@ export default function CollectPage() {
                 最多预冻结 {frozen} 积分（{pages} 页）
               </strong>
             </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, height: 40 }}>
-              <input
-                type="range"
-                min={1}
-                max={30}
-                value={pages}
-                style={{ flex: 1, accentColor: 'var(--accent)' }}
-                onChange={(event) => setPages(Number(event.target.value))}
-              />
-              <span className="badge tabular">{pages} 页</span>
-            </div>
+            <input
+              className="input tabular"
+              type="number"
+              min={1}
+              max={30}
+              value={pages}
+              onChange={(event) => {
+                const value = Number(event.target.value)
+                setPages(Number.isFinite(value) ? Math.min(30, Math.max(1, Math.round(value))) : 1)
+              }}
+            />
           </div>
           <button type="button" className="btn btn-accent btn-lg" onClick={submit} disabled={busy}>
             {busy ? '采集中…' : '开始采集'}
@@ -348,8 +346,10 @@ export default function CollectPage() {
                   {batch.keyword} · {platforms.find((item) => item.id === batch.platform)?.label || batch.platform}
                   {' · '}{batch.pagesFetched}/{batch.pages} 页 · {batch.itemCount} 条
                 </div>
-                {batch.status === 'failed' && batch.errorMessage ? (
-                  <div className="collection-task-error">{batch.errorMessage}</div>
+                {batch.errorMessage ? (
+                  <div className={batch.status === 'failed' ? 'collection-task-error' : 'collection-task-note'}>
+                    {batch.errorMessage}
+                  </div>
                 ) : null}
               </div>
               {batchFilter === 'all' ? (

@@ -103,7 +103,7 @@ func (s *Server) processCollectionBatch(ctx context.Context, batchID uint) {
 			pages = 1
 		}
 		nowMode := "demo"
-		if err := s.finishCollection(batchID, items, pages, nowMode); err != nil {
+		if err := s.finishCollection(batchID, items, pages, nowMode, ""); err != nil {
 			s.failCollection(batchID, "示例采集落库失败："+err.Error())
 		}
 		return
@@ -148,7 +148,7 @@ func (s *Server) processCollectionBatch(ctx context.Context, batchID uint) {
 			Seed: i % 6, Saved: true,
 		})
 	}
-	if err := s.finishCollection(batchID, items, result.PagesFetched, "tikhub"); err != nil {
+	if err := s.finishCollection(batchID, items, result.PagesFetched, "tikhub", result.Note); err != nil {
 		s.failCollection(batchID, "采集结果落库失败："+err.Error())
 	}
 }
@@ -174,8 +174,13 @@ func (s *Server) persistCollectionCovers(ctx context.Context, batch models.Colle
 			continue
 		}
 		ext := extensionForMIME(resp.Header.Get("Content-Type"), coverURL)
+		raw, ext = normalizeStoredImage(ctx, raw, resp.Header.Get("Content-Type"), ext)
 		key := newObjectKey(fmt.Sprintf("collection/%d/covers", batch.ID), ext)
-		if err := s.putObject(ctx, key, bytes.NewReader(raw), int64(len(raw)), resp.Header.Get("Content-Type")); err != nil {
+		contentType := resp.Header.Get("Content-Type")
+		if ext == ".jpg" && !strings.Contains(contentType, "jpeg") {
+			contentType = "image/jpeg"
+		}
+		if err := s.putObject(ctx, key, bytes.NewReader(raw), int64(len(raw)), contentType); err != nil {
 			continue
 		}
 		items[index].CoverURL = s.objectURL(key)
@@ -183,7 +188,7 @@ func (s *Server) persistCollectionCovers(ctx context.Context, batch models.Colle
 	return items, nil
 }
 
-func (s *Server) finishCollection(batchID uint, items []models.CollectionItem, pages int, mode string) error {
+func (s *Server) finishCollection(batchID uint, items []models.CollectionItem, pages int, mode, note string) error {
 	return s.DB.Transaction(func(tx *gorm.DB) error {
 		var batch models.CollectionBatch
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&batch, batchID).Error; err != nil {
@@ -220,7 +225,8 @@ func (s *Server) finishCollection(batchID uint, items []models.CollectionItem, p
 		}
 		return tx.Model(&batch).Updates(map[string]interface{}{
 			"status": "succeeded", "pages_fetched": pages, "credits_charged": actual,
-			"credits_settled": true, "item_count": len(items), "mode": mode, "error_message": "",
+			"credits_settled": true, "item_count": len(items), "mode": mode,
+			"error_message": truncateRunes(note, 700),
 		}).Error
 	})
 }

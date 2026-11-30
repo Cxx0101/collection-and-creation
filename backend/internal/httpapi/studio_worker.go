@@ -88,6 +88,14 @@ func (s *Server) processStudioJob(ctx context.Context, jobID uint) {
 	if job.ParamsJSON != "" {
 		_ = json.Unmarshal([]byte(job.ParamsJSON), &params)
 	}
+	if job.Tool == "clone_analyze" {
+		s.processCloneAnalyzeJob(ctx, job)
+		return
+	}
+	if job.Tool == "clone_photo" && job.CreditsSettled && boolAsBool(params["captionRetryPending"]) {
+		s.processClonePhotoCaptionRetry(ctx, job, params)
+		return
+	}
 	provider, model, err := s.jobProvider(job)
 	if err != nil {
 		s.failStudioJob(job.ID, err.Error())
@@ -102,24 +110,39 @@ func (s *Server) processStudioJob(ctx context.Context, jobID uint) {
 	if skillText := s.additionalSkillPrompt(job.OwnerUserID, job.Tool, params); skillText != "" {
 		prompt += "\n\n【创作技能参考，仅用于视觉与写作规范】\n" + skillText
 	}
+	versionedClone := (job.Tool == "clone_photo" || job.Tool == "clone_video") && numberAsInt(params["version"]) == cloneParityVersion
+	if versionedClone {
+		prompt = firstText(params["summary"])
+	}
 	capability := capabilityForTool(job.Tool)
 	var generated []models.Asset
-	switch capability {
-	case "video":
+	switch {
+	case job.Tool == "clone_video":
+		generated, err = s.generateCloneVideoAssets(ctx, job, provider, model, prompt, params, references)
+	case job.Tool == "clone_photo":
+		generated, err = s.generateClonePhotoAssets(ctx, job, provider, model, prompt, params, references)
+	case capability == "video":
 		generated, err = s.generateVideoAssets(ctx, job, provider, model, prompt, params, references)
-	case "understanding":
+	case capability == "understanding":
 		generated, err = s.generateArticleAsset(ctx, job, provider, prompt, references)
 	default:
 		generated, err = s.generateImageAssets(ctx, job, provider, model, prompt, params, references)
 	}
 	if err != nil {
+		for _, asset := range generated {
+			_ = s.deleteObject(context.Background(), asset.ObjectKey)
+		}
 		if errors.Is(err, errJobCancelled) {
 			return
 		}
 		s.failStudioJob(job.ID, err.Error())
 		return
 	}
-	if err := s.finishStudioSuccess(job.ID, generated); err != nil {
+	var resultParams map[string]interface{}
+	if versionedClone {
+		resultParams = params
+	}
+	if err := s.finishStudioSuccess(job.ID, generated, resultParams); err != nil {
 		for _, asset := range generated {
 			_ = s.deleteObject(context.Background(), asset.ObjectKey)
 		}
@@ -127,6 +150,75 @@ func (s *Server) processStudioJob(ctx context.Context, jobID uint) {
 			s.failStudioJob(job.ID, "产物入库失败："+err.Error())
 		}
 	}
+}
+
+func (s *Server) processCloneAnalyzeJob(ctx context.Context, job models.StudioJob) {
+	provider, _, err := s.jobProvider(job)
+	if err != nil {
+		s.failStudioJob(job.ID, err.Error())
+		return
+	}
+	var req cloneAnalyzeReq
+	if err := json.Unmarshal([]byte(job.ParamsJSON), &req); err != nil {
+		s.failStudioJob(job.ID, "无法读取复刻解析参数")
+		return
+	}
+	if req.Platform == "" {
+		req.Platform = "douyin"
+	}
+	if req.Mode == "" {
+		req.Mode = "video"
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 12*time.Minute)
+	defer cancel()
+	result, err := s.runCloneAnalysis(callCtx, job, provider, &req)
+	if err != nil {
+		s.failStudioJob(job.ID, err.Error())
+		return
+	}
+	if err := s.finishCloneAnalyzeSuccess(job.ID, result); err != nil && !errors.Is(err, errJobCancelled) {
+		s.failStudioJob(job.ID, "解析结果保存失败："+err.Error())
+	}
+}
+
+func (s *Server) finishCloneAnalyzeSuccess(jobID uint, result cloneAnalyzeResult) error {
+	return s.DB.Transaction(func(tx *gorm.DB) error {
+		var job models.StudioJob
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&job, jobID).Error; err != nil {
+			return err
+		}
+		if job.CreditsSettled {
+			return nil
+		}
+		if job.Status == "cancelled" {
+			return errJobCancelled
+		}
+		if job.Status != "running" {
+			return errors.New("任务状态已变化")
+		}
+		params := map[string]interface{}{}
+		if job.ParamsJSON != "" {
+			_ = json.Unmarshal([]byte(job.ParamsJSON), &params)
+		}
+		params["result"] = result
+		encoded, err := json.Marshal(params)
+		if err != nil {
+			return err
+		}
+		if job.CreditsCharged > 0 {
+			detail, _ := json.Marshal(map[string]interface{}{
+				"tool": job.Tool, "model": job.ModelID, "modelSource": job.ModelSource,
+			})
+			if err := s.settleCredits(tx, job.OwnerUserID, job.CreditsCharged, job.CreditsCharged, jobBizType(job.Tool), fmt.Sprint(job.ID), job.ToolName+"任务结算", string(detail)); err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		return tx.Model(&job).Updates(map[string]interface{}{
+			"status": "succeeded", "params_json": string(encoded), "credits_settled": true,
+			"completed_at": &now, "error_message": "", "result_count": 0,
+		}).Error
+	})
 }
 
 func (s *Server) jobProvider(job models.StudioJob) (ai.Provider, models.ProviderModel, error) {
@@ -487,7 +579,7 @@ func (s *Server) generateArticleAsset(
 	}}, nil
 }
 
-func (s *Server) finishStudioSuccess(jobID uint, assets []models.Asset) error {
+func (s *Server) finishStudioSuccess(jobID uint, assets []models.Asset, resultParams map[string]interface{}) error {
 	return s.DB.Transaction(func(tx *gorm.DB) error {
 		var job models.StudioJob
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&job, jobID).Error; err != nil {
@@ -517,10 +609,18 @@ func (s *Server) finishStudioSuccess(jobID uint, assets []models.Asset) error {
 			}
 		}
 		now := time.Now()
-		if err := tx.Model(&job).Updates(map[string]interface{}{
+		updates := map[string]interface{}{
 			"status": "succeeded", "result_count": len(assets), "credits_settled": true,
 			"completed_at": &now, "error_message": "",
-		}).Error; err != nil {
+		}
+		if resultParams != nil {
+			encoded, err := json.Marshal(resultParams)
+			if err != nil {
+				return err
+			}
+			updates["params_json"] = string(encoded)
+		}
+		if err := tx.Model(&job).Updates(updates).Error; err != nil {
 			return err
 		}
 		return updateWorkflowRunResult(tx, job, "成功", len(assets))

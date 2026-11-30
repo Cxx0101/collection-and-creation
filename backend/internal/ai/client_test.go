@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -57,5 +58,61 @@ func TestSubmitArkVideoUsesURLForVideoReferences(t *testing.T) {
 	imageURL, _ := image["image_url"].(map[string]interface{})
 	if imageURL["url"] != "https://cdn.example.com/reference.png" {
 		t.Fatalf("image url = %#v", imageURL["url"])
+	}
+}
+
+func TestGenerateTextRequestsJSONModeAndTokenBudget(t *testing.T) {
+	var payload map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"caption\":\"ok\"}"}}]}`))
+	}))
+	defer server.Close()
+
+	text, err := GenerateTextWithOptions(context.Background(), Provider{
+		Protocol: "ark", BaseURL: server.URL, APIKey: "token", Model: "doubao-seed-2-1-pro",
+	}, "system", "prompt", nil, TextOptions{JSONOnly: true, MaxTokens: 8192})
+	if err != nil {
+		t.Fatalf("GenerateTextWithOptions: %v", err)
+	}
+	if text != `{"caption":"ok"}` {
+		t.Fatalf("text = %q", text)
+	}
+	format, _ := payload["response_format"].(map[string]interface{})
+	if format["type"] != "json_object" || payload["max_tokens"] != float64(8192) {
+		t.Fatalf("payload = %#v", payload)
+	}
+}
+
+func TestGenerateTextReportsTruncatedOutput(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"length","message":{"content":"{\"caption\":\"半"}}]}`))
+	}))
+	defer server.Close()
+
+	_, err := GenerateText(context.Background(), Provider{
+		Protocol: "ark", BaseURL: server.URL, APIKey: "token", Model: "m",
+	}, "system", "prompt", nil)
+	if err == nil || !strings.Contains(err.Error(), "截断") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestGenerateTextReportsReasoningOnlyResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"length","message":{"content":"","reasoning_content":"思考中"}}]}`))
+	}))
+	defer server.Close()
+
+	_, err := GenerateText(context.Background(), Provider{
+		Protocol: "ark", BaseURL: server.URL, APIKey: "token", Model: "m",
+	}, "system", "prompt", nil)
+	if err == nil || !strings.Contains(err.Error(), "思考过程") {
+		t.Fatalf("err = %v", err)
 	}
 }

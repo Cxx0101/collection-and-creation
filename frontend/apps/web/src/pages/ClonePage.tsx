@@ -1,36 +1,168 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useLocation } from 'react-router-dom'
-import { api, del, post, put } from '../api'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { ApiError, api, del, post, put } from '../api'
 import { useApp } from '../AppContext'
 import { Artwork } from '../Artwork'
 import { EmptyState, Modal } from '../components'
 import { Select } from '../Select'
-import type { CloneDraft, ModelCatalog, ModelOption, Product } from '../types'
+import type { Asset, CloneDraft, CollectionItem, ModelCatalog, ModelOption, Product, StudioJob } from '../types'
+import { PLATFORM_LABELS, parseJobParams, type CloneMode } from './CloneHistory'
 
-type CloneMode = 'video' | 'photo'
 type Scene = {
   index: number
   time: string
+  start?: number
+  end?: number
   title: string
   description: string
   prompt: string
-  seconds: number
-  voice: string
+  camera?: string
+  layout?: string
+  shootingSetup?: string
+  lighting?: string
+  textLayout?: string
+  aiKeywords?: string
+  production?: string
+  onscreenText?: string
+  sourceFrameKey?: string
+  sourceFrameUrl?: string
 }
 
 type AnalyzeResult = {
+  version?: number
+  jobId?: number
+  sourceTitle?: string
+  targetPlatform?: string
+  photoStrategy?: {
+    hook: string
+    storyStructure: string
+    emotion: string
+    visualMechanism: string
+    cover: { headline: string; subhead?: string; layout: string }
+    pendingItems?: string[]
+  }
   title: string
   platform: string
   mode: CloneMode
+  summary?: string
   scenes: Scene[]
   copywriting: string[]
+  captionTitle?: string
+  captionBody?: string
   modelNote: string
+  analyzedWithVideo?: boolean
+  sourceVideoKey?: string
+  sourceDuration?: number
+  sampledFrameCount?: number
+  sourceImageKeys?: string[]
+  sourceImageUrls?: string[]
+  sourceImageCount?: number
+  productRefCount?: number
+  titleVariants?: string[]
+  tags?: string[]
+  keywords?: string[]
+  interaction?: string
 }
 
-const PLATFORM_LABELS: Record<string, string> = {
-  douyin: '抖音',
-  xiaohongshu: '小红书',
-  tiktok: 'TikTok',
+type AnalyzeJobParams = {
+  sourceUrl?: string
+  platform?: string
+  mode?: CloneMode
+  title?: string
+  summary?: string
+  referenceText?: string
+  targetBrief?: string
+  product?: string
+  productId?: number
+  assetId?: number
+  photoAssetIds?: number[]
+  targetPlatform?: string
+  imageCount?: number
+  result?: AnalyzeResult
+}
+
+type AnalyzeJobDetail = {
+  job: StudioJob
+  params: AnalyzeJobParams | null
+}
+
+type AnalyzeJobResponse = {
+  job: StudioJob
+  user: { credits: number }
+  creditsCharged: number
+}
+
+type CloneWorkbenchSnapshot = {
+  version: 1
+  mode: CloneMode
+  step: number
+  sourceUrl: string
+  sourceTitleHint: string
+  referenceText: string
+  targetBrief: string
+  photoAssetIds: number[]
+  sourceAsset: Pick<Asset, 'id' | 'name'> | null
+  productId: number | null
+  modelValue: string
+  preserveSourceAudio: boolean
+  generateAudio: boolean
+  videoDuration: number
+  videoRatio: string
+  videoResolution: string
+  photoPlatform: string
+  photoCount: number
+  scenes: Scene[]
+  analysis: AnalyzeResult | null
+  draftTitle: string
+  pendingAnalysis: boolean
+  analyzeJobId: number | null
+}
+
+const CLONE_WORKBENCH_KEY_PREFIX = '{{SECRET_6dfeyf69}}'
+
+function cloneWorkbenchKey(userId?: number) {
+  return `${CLONE_WORKBENCH_KEY_PREFIX}.${userId ?? 'anon'}`
+}
+
+function readCloneWorkbench(userId?: number): CloneWorkbenchSnapshot | null {
+  try {
+    const raw = sessionStorage.getItem(cloneWorkbenchKey(userId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<CloneWorkbenchSnapshot>
+    if (parsed.version !== 1) return null
+    const mode: CloneMode = parsed.mode === 'photo' ? 'photo' : 'video'
+    const scenes = Array.isArray(parsed.scenes) ? parsed.scenes : []
+    const analysis = parsed.analysis && Array.isArray(parsed.analysis.scenes) ? parsed.analysis : null
+    const requestedStep = parsed.step === 3 || parsed.step === 2 ? parsed.step : 1
+    const step = requestedStep === 3 && (!analysis || !scenes.length) ? 2 : requestedStep
+    return {
+      version: 1,
+      mode,
+      step,
+      sourceUrl: typeof parsed.sourceUrl === 'string' ? parsed.sourceUrl : '',
+      sourceTitleHint: typeof parsed.sourceTitleHint === 'string' ? parsed.sourceTitleHint : '',
+      referenceText: typeof parsed.referenceText === 'string' ? parsed.referenceText : '',
+      targetBrief: typeof parsed.targetBrief === 'string' ? parsed.targetBrief : '',
+      photoAssetIds: Array.isArray(parsed.photoAssetIds) ? parsed.photoAssetIds.filter((id) => Number.isInteger(id) && id > 0).slice(0, 4) : [],
+      sourceAsset: parsed.sourceAsset && typeof parsed.sourceAsset.id === 'number' ? parsed.sourceAsset : null,
+      productId: typeof parsed.productId === 'number' ? parsed.productId : null,
+      modelValue: typeof parsed.modelValue === 'string' ? parsed.modelValue : '',
+      preserveSourceAudio: parsed.preserveSourceAudio === true,
+      generateAudio: parsed.generateAudio === true,
+      videoDuration: typeof parsed.videoDuration === 'number' ? parsed.videoDuration : 10,
+      videoRatio: typeof parsed.videoRatio === 'string' ? parsed.videoRatio : '9:16',
+      videoResolution: typeof parsed.videoResolution === 'string' ? parsed.videoResolution : '720p',
+      photoPlatform: typeof parsed.photoPlatform === 'string' ? parsed.photoPlatform : 'xiaohongshu',
+      photoCount: typeof parsed.photoCount === 'number' ? parsed.photoCount : 0,
+      scenes,
+      analysis,
+      draftTitle: typeof parsed.draftTitle === 'string' ? parsed.draftTitle : '',
+      pendingAnalysis: Boolean(parsed.pendingAnalysis),
+      analyzeJobId: typeof parsed.analyzeJobId === 'number' ? parsed.analyzeJobId : null,
+    }
+  } catch {
+    return null
+  }
 }
 
 function guessPlatform(url: string) {
@@ -46,6 +178,39 @@ function extractHttpUrl(value: string) {
   return match[0].replace(/["'“”‘’)\]}】>,，。；;！!？?]+$/, '')
 }
 
+function normalizeSourceUrl(value: string) {
+  return value.trim().split('?')[0].split('#')[0].replace(/\/+$/, '').toLowerCase()
+}
+
+function findCollectionSource(items: CollectionItem[], sourceUrl: string) {
+  const target = normalizeSourceUrl(sourceUrl)
+  if (!target) return null
+  return (
+    items.find((item) => {
+      if (item.externalId && sourceUrl.includes(item.externalId)) return true
+      const itemUrl = normalizeSourceUrl(item.url || '')
+      return Boolean(itemUrl && (itemUrl === target || itemUrl.includes(target) || target.includes(itemUrl)))
+    }) || null
+  )
+}
+
+function jobStatusLabel(status: string) {
+  return (
+    {
+      running: '运行中',
+      queued: '排队中',
+      waiting_for_user: '待确认',
+      succeeded: '已成功',
+      failed: '已失败',
+      cancelled: '已取消',
+    }[status] || status
+  )
+}
+
+function jobBadgeClass(status: string) {
+  return status === 'succeeded' ? 'badge-success' : status === 'failed' ? 'badge-danger' : 'badge-warning'
+}
+
 function modelLabel(model: ModelOption) {
   if (model.source === 'custom') return `自有接口 · ${model.displayName}（0 积分）`
   return `${model.providerName} ${model.displayName}（${model.credits} 积分/${model.unit}）`
@@ -54,59 +219,129 @@ function modelLabel(model: ModelOption) {
 export default function ClonePage() {
   const { toast, refreshUser, user } = useApp()
   const location = useLocation()
+  const navigate = useNavigate()
   const incoming = (location.state || {}) as {
     sourceUrl?: string
     sourceTitle?: string
     sourcePlatform?: string
     mode?: CloneMode
+    analyzeJobId?: number
+    reuseRecord?: boolean
+    productId?: number | null
   }
 
-  const [mode, setMode] = useState<CloneMode>(incoming.mode === 'photo' ? 'photo' : 'video')
-  const [step, setStep] = useState(1)
-  const [sourceUrl, setSourceUrl] = useState(incoming.sourceUrl || '')
-  const [sourceTitleHint, setSourceTitleHint] = useState(incoming.sourceTitle || '')
+  const saved = useMemo(() => {
+    const restored = readCloneWorkbench(user?.id)
+    if (!restored) return null
+    if (incoming.analyzeJobId || incoming.reuseRecord) return null
+    if (incoming.sourceUrl && restored.sourceUrl !== incoming.sourceUrl) return null
+    return restored
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const initialAnalyzeJobId = incoming.analyzeJobId ?? saved?.analyzeJobId ?? null
+  const initialAnalyzing = Boolean(incoming.analyzeJobId || (saved?.pendingAnalysis && saved?.analyzeJobId))
+  const [mode, setMode] = useState<CloneMode>(saved?.mode ?? (incoming.mode === 'photo' ? 'photo' : 'video'))
+  const [step, setStep] = useState(incoming.analyzeJobId || incoming.reuseRecord ? 2 : (saved?.step ?? 1))
+  const [sourceUrl, setSourceUrl] = useState(saved?.sourceUrl || incoming.sourceUrl || '')
+  const [sourceTitleHint, setSourceTitleHint] = useState(saved?.sourceTitleHint || incoming.sourceTitle || '')
+  const [referenceText, setReferenceText] = useState(saved?.referenceText ?? '')
+  const [targetBrief, setTargetBrief] = useState(saved?.targetBrief ?? '')
+  const [photoAssetIds, setPhotoAssetIds] = useState<number[]>(saved?.photoAssetIds ?? [])
+  const [photoAssets, setPhotoAssets] = useState<Asset[]>([])
+  const [photoAssetsOpen, setPhotoAssetsOpen] = useState(false)
+  const [photoAssetsLoading, setPhotoAssetsLoading] = useState(false)
+  const [sourceAsset, setSourceAsset] = useState<Pick<Asset, 'id' | 'name'> | null>(saved?.sourceAsset ?? null)
+  const [uploadingSource, setUploadingSource] = useState(false)
   const [products, setProducts] = useState<Product[]>([])
-  const [productId, setProductId] = useState<number | null>(null)
+  const [collectionItems, setCollectionItems] = useState<CollectionItem[]>([])
+  const [productId, setProductId] = useState<number | null>(incoming.reuseRecord ? incoming.productId ?? null : saved?.productId ?? null)
   const [catalog, setCatalog] = useState<ModelCatalog>({ platform: [], custom: [] })
-  const [modelValue, setModelValue] = useState('')
+  const [modelValue, setModelValue] = useState(saved?.modelValue || '')
   const [drafts, setDrafts] = useState<CloneDraft[]>([])
+  const [analyzeCloneJobs, setAnalyzeCloneJobs] = useState<StudioJob[]>([])
+  const [jobsLoading, setJobsLoading] = useState(false)
   const [draftsOpen, setDraftsOpen] = useState(false)
-  const [scenes, setScenes] = useState<Scene[]>([])
-  const [captionTitle, setCaptionTitle] = useState('')
-  const [captionBody, setCaptionBody] = useState('')
-  const [analysis, setAnalysis] = useState<AnalyzeResult | null>(null)
-  const [analyzing, setAnalyzing] = useState(false)
+  const [scenes, setScenes] = useState<Scene[]>(saved?.scenes ?? [])
+  const [analysis, setAnalysis] = useState<AnalyzeResult | null>(saved?.analysis ?? null)
+  const [analyzing, setAnalyzing] = useState(initialAnalyzing)
+  const [pendingAnalysis, setPendingAnalysis] = useState(initialAnalyzing)
+  const [analyzeJobId, setAnalyzeJobId] = useState<number | null>(initialAnalyzeJobId)
+  const [ready, setReady] = useState(false)
+  const resumeAnalysis = useRef(Boolean(saved?.pendingAnalysis && !saved?.analyzeJobId))
+  const keepUnboundProduct = useRef(Boolean(incoming.analyzeJobId || incoming.reuseRecord) || Boolean(saved && saved.productId === null))
   const [rendering, setRendering] = useState(false)
+  const [renderJobs, setRenderJobs] = useState<StudioJob[]>([])
+  const [preserveSourceAudio, setPreserveSourceAudio] = useState(saved?.preserveSourceAudio ?? false)
+  const [generateAudio, setGenerateAudio] = useState(saved?.generateAudio ?? false)
+  const [videoDuration, setVideoDuration] = useState(saved?.videoDuration ?? 10)
+  const [videoRatio, setVideoRatio] = useState(saved?.videoRatio ?? '9:16')
+  const [videoResolution, setVideoResolution] = useState(saved?.videoResolution ?? '720p')
+  const [photoPlatform, setPhotoPlatform] = useState(saved?.photoPlatform ?? 'xiaohongshu')
+  const [photoCount, setPhotoCount] = useState(saved?.photoCount ?? 0)
   const [previewOpen, setPreviewOpen] = useState(false)
-  const [draftTitle, setDraftTitle] = useState('')
+  const [draftTitle, setDraftTitle] = useState(saved?.draftTitle || '')
   const [productOpen, setProductOpen] = useState(false)
   const [savingProduct, setSavingProduct] = useState(false)
   const [productForm, setProductForm] = useState({ name: '', description: '', seed: 0 })
 
-  const selectedProduct = products.find((product) => product.id === productId) || products[0] || null
-  const effectiveSourceUrl = extractHttpUrl(sourceUrl) || sourceUrl.trim()
+  const selectedProduct =
+    productId === null ? null : products.find((product) => product.id === productId) || products[0] || null
+  const effectiveSourceUrl = extractHttpUrl(sourceUrl)
+  const hasSource = !!effectiveSourceUrl || (mode === 'video'
+    ? !!sourceAsset
+    : !!referenceText.trim() || !!selectedProduct || photoAssetIds.length > 0)
+  const canRender = analysis?.version === 2 && !!analysis.jobId && analysis.mode === mode && scenes.length > 0
+  const submittedRenderJob = useMemo(() => renderJobs.find((job) => {
+    if (job.tool !== `clone_${mode}` || !analysis?.jobId) return false
+    if (!['queued', 'running', 'waiting_for_user', 'succeeded'].includes(job.status)) return false
+    return parseJobParams(job.params).analysisJobId === analysis.jobId
+  }), [analysis?.jobId, mode, renderJobs])
   const capability = mode === 'video' ? 'video' : 'image'
   const candidates = useMemo(
-    () => [...catalog.platform, ...catalog.custom].filter((model) => model.capability === capability),
+    () => [...catalog.platform, ...catalog.custom].filter((model) => model.capability === capability &&
+      (capability !== 'video' || ['ark', 'volcengine', 'volc', 'doubao', 'seedream'].includes(model.provider.toLowerCase()))),
     [catalog, capability],
   )
   const selectedModel = candidates.find((model) => model.value === modelValue) || candidates[0]
+  const videoMaxDuration = selectedModel?.modelId.toLowerCase().includes('seedance-2-5') ? 30 : 15
+  const effectiveVideoDuration = Math.min(videoDuration, videoMaxDuration)
+  const videoResolutions = /seedance-2-0-(fast|mini)/i.test(selectedModel?.modelId || '') ? ['480p', '720p'] : ['480p', '720p', '1080p']
+  const effectiveVideoResolution = videoResolutions.includes(videoResolution) ? videoResolution : '720p'
+  const videoCredits = (effectiveVideoResolution === '480p' ? selectedModel?.credits480p :
+    effectiveVideoResolution === '1080p' ? selectedModel?.credits1080p : selectedModel?.credits720p) || selectedModel?.credits || 0
 
   const load = useCallback(async () => {
     try {
-      const [productList, catalogData, draftList] = await Promise.all([
+      const [productList, catalogData, draftList, itemList, jobList] = await Promise.all([
         api<Product[]>('/products'),
         api<ModelCatalog>('/models/catalog'),
         api<CloneDraft[]>('/clone/drafts'),
+        api<CollectionItem[]>('/collection/items').catch(() => [] as CollectionItem[]),
+        api<StudioJob[]>('/studio/jobs').catch(() => [] as StudioJob[]),
       ])
       setProducts(productList)
       setCatalog(catalogData)
       setDrafts(draftList)
-      if (!productList.some((row) => row.id === productId)) setProductId(productList[0]?.id ?? null)
+      setCollectionItems(itemList)
+      setAnalyzeCloneJobs(jobList.filter((job) => job.tool === 'clone_analyze'))
+      setRenderJobs(jobList.filter((job) => job.tool === 'clone_photo' || job.tool === 'clone_video'))
+      setProductId((current) => {
+        if (productList.some((row) => row.id === current)) return current
+        return keepUnboundProduct.current ? null : productList[0]?.id ?? null
+      })
     } catch (error) {
       toast(error instanceof Error ? error.message : '复刻数据加载失败', 'error')
+    } finally {
+      setReady(true)
     }
-  }, [productId, toast])
+  }, [toast])
+
+  useEffect(() => {
+    if (incoming.reuseRecord) {
+      navigate(location.pathname, { replace: true, state: { sourcePlatform: incoming.sourcePlatform } })
+    }
+  }, [incoming.reuseRecord, incoming.sourcePlatform, location.pathname, navigate])
 
   useEffect(() => {
     void load()
@@ -115,6 +350,7 @@ export default function ClonePage() {
   }, [])
 
   useEffect(() => {
+    if (!ready) return
     if (!candidates.length) {
       setModelValue('')
       return
@@ -122,10 +358,118 @@ export default function ClonePage() {
     if (!candidates.some((model) => model.value === modelValue)) {
       setModelValue(candidates[0].value)
     }
-  }, [candidates, modelValue])
+  }, [candidates, modelValue, ready])
 
-  const sourceTitle = sourceTitleHint || (effectiveSourceUrl ? '已粘贴的爆款链接' : '尚未填写原链接')
+  useEffect(() => {
+    if (!analyzing) return
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', guard)
+    return () => window.removeEventListener('beforeunload', guard)
+  }, [analyzing])
+
+  useEffect(() => {
+    const snapshot: CloneWorkbenchSnapshot = {
+      version: 1,
+      mode,
+      step,
+      sourceUrl,
+      sourceTitleHint,
+      referenceText,
+      targetBrief,
+      photoAssetIds,
+      sourceAsset,
+      productId,
+      modelValue,
+      preserveSourceAudio,
+      generateAudio,
+      videoDuration,
+      videoRatio,
+      videoResolution,
+      photoPlatform,
+      photoCount,
+      scenes,
+      analysis,
+      draftTitle,
+      pendingAnalysis,
+      analyzeJobId,
+    }
+    try {
+      sessionStorage.setItem(cloneWorkbenchKey(user?.id), JSON.stringify(snapshot))
+    } catch {
+      // Session storage can be unavailable in private mode; parsing still works without restore.
+    }
+  }, [
+    analysis,
+    analyzeJobId,
+    draftTitle,
+    generateAudio,
+    mode,
+    modelValue,
+    pendingAnalysis,
+    photoAssetIds,
+    photoCount,
+    photoPlatform,
+    preserveSourceAudio,
+    productId,
+    referenceText,
+    scenes,
+    sourceAsset,
+    sourceTitleHint,
+    sourceUrl,
+    step,
+    targetBrief,
+    user?.id,
+    videoDuration,
+    videoRatio,
+    videoResolution,
+  ])
+
+  const sourceTitle = sourceTitleHint || (mode === 'video' && sourceAsset?.name) ||
+    (effectiveSourceUrl ? '已粘贴的原帖链接' : referenceText.trim() ? '手动提供的文案' : '未提供原帖')
   const platform = incoming.sourcePlatform || guessPlatform(effectiveSourceUrl)
+  const sourceCoverUrl = useMemo(
+    () => findCollectionSource(collectionItems, effectiveSourceUrl)?.coverUrl || '',
+    [collectionItems, effectiveSourceUrl],
+  )
+  const photoPreviewItems = useMemo(() => {
+    const items: { key: string; url: string; label: string; sublabel: string; seed: number }[] = []
+    const seen = new Set<string>()
+    for (const [index, imageUrl] of (analysis?.sourceImageUrls || []).entries()) {
+      if (!imageUrl || seen.has(imageUrl) || items.length >= 3) continue
+      seen.add(imageUrl)
+      items.push({
+        key: `source-${index}`,
+        url: imageUrl,
+        label: index === 0 ? '原帖封面' : `原帖参考 ${index + 1}`,
+        sublabel: PLATFORM_LABELS[platform] || '原内容',
+        seed: index,
+      })
+    }
+    if (!items.length && sourceCoverUrl && !seen.has(sourceCoverUrl)) {
+      items.push({
+        key: 'source-cover',
+        url: sourceCoverUrl,
+        label: '原帖封面',
+        sublabel: PLATFORM_LABELS[platform] || '原内容',
+        seed: analysis?.scenes[0]?.index || 0,
+      })
+    }
+    for (const [index, image] of (selectedProduct?.images || []).entries()) {
+      if (!image.url || seen.has(image.url)) continue
+      seen.add(image.url)
+      items.push({
+        key: `product-${image.id ?? index}`,
+        url: image.url,
+        label: index === 0 ? '商品主图' : `商品参考 ${index + 1}`,
+        sublabel: selectedProduct?.name || '商品素材',
+        seed: image.seed,
+      })
+    }
+    return items.slice(0, 6)
+  }, [analysis?.scenes, analysis?.sourceImageUrls, platform, selectedProduct, sourceCoverUrl])
   const openSourceLink = () => {
     if (!extractHttpUrl(effectiveSourceUrl)) {
       toast('请先粘贴有效的原链接', 'error')
@@ -159,47 +503,168 @@ export default function ClonePage() {
     }
   }
 
-  const analyze = async () => {
-    if (!effectiveSourceUrl) {
-      toast('请先粘贴爆款链接', 'error')
+  const hydrateAnalyzeRequest = useCallback((params: AnalyzeJobParams | null) => {
+    if (!params) return
+    if (typeof params.sourceUrl === 'string' && params.sourceUrl.trim()) setSourceUrl(params.sourceUrl)
+    if (params.mode === 'video' || params.mode === 'photo') setMode(params.mode)
+    if (typeof params.productId === 'number') setProductId(params.productId > 0 ? params.productId : null)
+    if (params.mode === 'photo') {
+      setReferenceText(params.referenceText ?? params.summary ?? '')
+      setTargetBrief(params.targetBrief ?? '')
+      setPhotoAssetIds(params.photoAssetIds ?? [])
+      setPhotoPlatform(params.targetPlatform || 'xiaohongshu')
+      setPhotoCount(params.imageCount || 0)
+    } else if (params.mode === 'video') {
+      setSourceAsset(params.assetId ? { id: params.assetId, name: params.title || '已上传原视频' } : null)
+    }
+    if (typeof params.title === 'string' && params.title.trim()) setSourceTitleHint(params.title)
+  }, [])
+
+  const applyAnalyzeResult = useCallback(
+    (data: AnalyzeResult, jobId: number, productName?: string) => {
+      const resultMode: CloneMode = data.mode === 'photo' ? 'photo' : 'video'
+      setMode(resultMode)
+      setScenes(data.scenes)
+      setAnalysis({ ...data, mode: resultMode, jobId })
+      setDraftTitle(`${productName || selectedProduct?.name || data.title || sourceTitle} · ${resultMode === 'video' ? '视频' : '图文'}复刻`)
+      setStep(3)
+      setPendingAnalysis(false)
+      setAnalyzing(false)
+      setAnalyzeJobId(null)
+    },
+    [selectedProduct?.name, sourceTitle],
+  )
+
+  const uploadOriginalVideo = async (file: File) => {
+    if (file.size > 200 * 1024 * 1024) {
+      toast('单个原视频不能超过 200 MB', 'error')
       return
     }
-    setAnalyzing(true)
+    const form = new FormData()
+    form.append('file', file)
+    setUploadingSource(true)
     try {
-      const data = await post<AnalyzeResult>('/clone/analyze', {
+      const asset = await api<Asset>('/assets/upload', { method: 'POST', body: form })
+      setSourceAsset({ id: asset.id, name: asset.name })
+      setSourceTitleHint('')
+      setAnalysis(null)
+    } catch (reason) {
+      toast(reason instanceof Error ? reason.message : '原视频上传失败', 'error')
+    } finally {
+      setUploadingSource(false)
+    }
+  }
+
+  const analyze = async () => {
+    if (!hasSource) {
+      toast(mode === 'video' ? '请粘贴公开作品链接或上传原视频' : '请粘贴原帖链接或提供参考文案、商品素材', 'error')
+      return
+    }
+    if (analyzing) return
+    setAnalyzing(true)
+    setPendingAnalysis(true)
+    try {
+      const data = await post<AnalyzeJobResponse>('/clone/analyze', {
         sourceUrl: effectiveSourceUrl,
         platform,
         mode,
-        title: sourceTitleHint,
-        summary: '',
+        title: sourceTitleHint || (mode === 'video' ? sourceAsset?.name : '') || '',
+        referenceText: mode === 'photo' ? referenceText.trim() : undefined,
+        targetBrief: mode === 'photo' ? targetBrief.trim() : undefined,
+        photoAssetIds: mode === 'photo' ? photoAssetIds : undefined,
+        targetPlatform: mode === 'photo' ? photoPlatform : undefined,
+        imageCount: mode === 'photo' ? photoCount : undefined,
+        assetId: mode === 'video' ? sourceAsset?.id : undefined,
         product: selectedProduct?.name || '',
+        productId: selectedProduct?.id || 0,
       })
-      const normalized = data.scenes.map((scene, index) => ({
-        ...scene,
-        index: index + 1,
-        seconds: mode === 'video' ? Math.max(1, Math.round(15 / Math.max(1, data.scenes.length))) : 3,
-        voice: data.copywriting[index] || '',
-      }))
-      setScenes(normalized)
-      setAnalysis(data)
-      setCaptionTitle(
-        data.copywriting[0] ||
-          (selectedProduct ? `${selectedProduct.name}｜实测好物分享` : '这组图文，重新定义夏日高级感'),
-      )
-      setCaptionBody(
-        data.copywriting.join('\n\n') ||
-          `围绕「${selectedProduct?.name || sourceTitle}」生成的高完成度图文复刻文案，保留原内容节奏并植入目标商品卖点。`,
-      )
-      setDraftTitle(`${selectedProduct?.name || sourceTitle} · ${mode === 'video' ? '视频' : '图文'}复刻`)
-      setStep(3)
+      setAnalyzeJobId(data.job.id)
       await refreshUser()
-      toast('原爆款结构解析完成，请确认分镜与文案', 'success')
+      toast(`解析任务 #${data.job.id} 已加入异步任务，完成后会自动进入脚本页`, 'success')
     } catch (error) {
-      toast(error instanceof Error ? error.message : '解析失败', 'error')
-    } finally {
       setAnalyzing(false)
+      setPendingAnalysis(false)
+      setAnalyzeJobId(null)
+      toast(error instanceof Error ? error.message : '解析任务提交失败', 'error')
     }
   }
+
+  const openPhotoAssets = async () => {
+    setPhotoAssetsOpen(true)
+    setPhotoAssetsLoading(true)
+    try {
+      const assets = await api<Asset[]>('/assets?kind=image')
+      setPhotoAssets((assets ?? []).filter((asset) => asset.objectKey))
+    } catch (reason) {
+      toast(reason instanceof Error ? reason.message : '读取图片素材失败', 'error')
+    } finally {
+      setPhotoAssetsLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!ready || analyzeJobId || !resumeAnalysis.current || analyzing || !hasSource) return
+    resumeAnalysis.current = false
+    toast('检测到上次解析被刷新中断，正在重新提交…')
+    void analyze()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analyzeJobId, analyzing, hasSource, ready])
+
+  useEffect(() => {
+    if (!analyzeJobId) return
+    let cancelled = false
+    let timer = 0
+    setAnalyzing(true)
+    setPendingAnalysis(true)
+    const tick = async () => {
+      try {
+        const data = await api<AnalyzeJobDetail>(`/studio/jobs/${analyzeJobId}`)
+        if (cancelled) return
+        const params = data.params
+        hydrateAnalyzeRequest(params)
+        if (data.job.status === 'succeeded') {
+          const result = params?.result
+          if (result && Array.isArray(result.scenes) && result.scenes.length) {
+            applyAnalyzeResult(result, analyzeJobId, params?.product)
+            await refreshUser()
+            toast('原爆款结构解析完成，请确认分镜与文案', 'success')
+          } else {
+            setAnalyzing(false)
+            setPendingAnalysis(false)
+            setAnalyzeJobId(null)
+            toast('解析任务已完成，但没有返回可用结果，请重新解析', 'error')
+          }
+          return
+        }
+        if (data.job.status === 'failed' || data.job.status === 'cancelled') {
+          setAnalyzing(false)
+          setPendingAnalysis(false)
+          setAnalyzeJobId(null)
+          setStep(2)
+          await refreshUser()
+          toast(data.job.errorMessage || '解析任务失败，请重试', 'error')
+          return
+        }
+        timer = window.setTimeout(() => void tick(), 2000)
+      } catch (error) {
+        if (cancelled) return
+        if (error instanceof ApiError && error.status === 404) {
+          setAnalyzing(false)
+          setPendingAnalysis(false)
+          setAnalyzeJobId(null)
+          setStep(2)
+          toast('解析任务不存在或已被删除，请重新解析', 'error')
+          return
+        }
+        timer = window.setTimeout(() => void tick(), 3000)
+      }
+    }
+    void tick()
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [analyzeJobId, applyAnalyzeResult, hydrateAnalyzeRequest, refreshUser, toast])
 
   const saveDraft = async () => {
     try {
@@ -238,6 +703,46 @@ export default function ClonePage() {
     toast('草稿已载入，请确认模型后继续解析')
   }
 
+  const openAnalysisAndDrafts = async () => {
+    setDraftsOpen(true)
+    setJobsLoading(true)
+    try {
+      const [draftList, jobList] = await Promise.all([api<CloneDraft[]>('/clone/drafts'), api<StudioJob[]>('/studio/jobs')])
+      setDrafts(draftList)
+      setAnalyzeCloneJobs(jobList.filter((job) => job.tool === 'clone_analyze'))
+      setRenderJobs(jobList.filter((job) => job.tool === 'clone_photo' || job.tool === 'clone_video'))
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '复刻记录加载失败', 'error')
+    } finally {
+      setJobsLoading(false)
+    }
+  }
+
+  const viewAnalyzeJob = (job: StudioJob) => {
+    setDraftsOpen(false)
+    setAnalyzeJobId(job.id)
+    setStep(2)
+    setAnalyzing(true)
+    setPendingAnalysis(true)
+  }
+
+  const loadJobSource = (job: StudioJob) => {
+    const params = parseJobParams(job.params)
+    const url = typeof params.sourceUrl === 'string' ? params.sourceUrl : ''
+    if (!url) {
+      toast('这条记录没有保存原链接', 'error')
+      return
+    }
+    setSourceUrl(url)
+    setSourceTitleHint(typeof params.title === 'string' ? params.title : '')
+    setMode(params.mode === 'photo' ? 'photo' : 'video')
+    if (typeof params.productId === 'number') setProductId(params.productId > 0 ? params.productId : null)
+    setStep(2)
+    setDraftsOpen(false)
+    document.getElementById('view-clone')?.scrollIntoView({ block: 'start' })
+    toast('已载入复刻记录，可继续解析或生成', 'success')
+  }
+
   const renameDraft = async (draft: CloneDraft) => {
     const title = window.prompt('修改草稿标题', draft.title)
     if (!title?.trim()) return
@@ -257,35 +762,48 @@ export default function ClonePage() {
   }
 
   const render = async () => {
+    if (submittedRenderJob) {
+      toast(`复刻任务 #${submittedRenderJob.id} 已提交，无需重复提交`, 'error')
+      return
+    }
+    if (!canRender) {
+      toast('请先重新解析原素材，确认新版复刻方案', 'error')
+      return
+    }
     if (!selectedModel) {
       toast('后台尚未配置可用的生成模型，请联系管理员', 'error')
       return
     }
     setRendering(true)
     try {
-      const data = await post<{ job: { id: number }; user: { credits: number } }>('/clone/render', {
+      const data = await post<{ job: StudioJob; duplicate?: boolean; message?: string }>('/clone/render', {
         title: draftTitle || `${selectedProduct?.name || sourceTitle} · 复刻成片`,
         platform,
         mode,
         modelSource: selectedModel.source === 'custom' ? 'custom' : 'platform',
         modelId: selectedModel.source === 'custom' ? selectedModel.value : selectedModel.modelId,
         modelLabel: selectedModel.displayName,
-        prompt:
-          mode === 'video'
-            ? scenes.map((scene) => `镜${scene.index} ${scene.description}：${scene.prompt}`).join('\n')
-            : `${captionTitle}\n${captionBody}`,
-        duration: scenes.reduce((sum, scene) => sum + Math.max(1, scene.seconds), 0),
-        count: mode === 'video' ? 1 : 4,
+        prompt: analysis?.summary || '',
+        duration: mode === 'video' ? effectiveVideoDuration : undefined,
+        count: mode === 'video' ? 1 : Math.max(1, scenes.length || 4),
         params: {
+          analysisJobId: analysis?.jobId,
           sourceUrl: effectiveSourceUrl,
+          sourceTitle: sourceTitleHint,
           productId: selectedProduct?.id,
           scenes,
-          captionTitle,
-          captionBody,
+          preserveSourceAudio: mode === 'video' ? preserveSourceAudio : false,
+          generateAudio: mode === 'video' ? generateAudio : false,
+          ratio: mode === 'video' ? videoRatio : undefined,
+          resolution: mode === 'video' ? effectiveVideoResolution : undefined,
         },
       })
-      await refreshUser()
-      toast(`复刻任务 #${data.job.id} 已提交，完成后产物自动归档到个人资产库`, 'success')
+      setRenderJobs((current) => [data.job, ...current.filter((job) => job.id !== data.job.id)])
+      if (!data.duplicate) await refreshUser()
+      toast(
+        data.message || `复刻任务 #${data.job.id} 已提交，完成后可在复刻记录查看最终结果`,
+        data.duplicate ? 'error' : 'success',
+      )
       setPreviewOpen(false)
     } catch (error) {
       toast(error instanceof Error ? error.message : '提交复刻失败', 'error')
@@ -294,13 +812,14 @@ export default function ClonePage() {
     }
   }
 
+
   return (
     <section id="view-clone" className="view-section active" aria-label="爆款复刻工作台">
       <div className="page-head">
         <div>
           <h1 className="page-title">爆款复刻工作台</h1>
           <p className="page-sub">
-            极简 3 步复刻爆款；自由选用后台已配置的全部 10 类云端模型（无字幕烧录，由服务器 FFmpeg 无损合成）。
+            对照原素材确认镜头或逐页方案，完成后在复刻记录查看成品。
           </p>
         </div>
         <div className="page-actions">
@@ -312,8 +831,11 @@ export default function ClonePage() {
               图文复刻
             </button>
           </div>
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => setDraftsOpen(true)}>
-            草稿箱（{drafts.length}）
+          <Link to={`/clone/history/${mode}`} className="btn btn-outline btn-sm">
+            {mode === 'photo' ? '图文复刻记录' : '视频复刻记录'}
+          </Link>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => void openAnalysisAndDrafts()}>
+            解析与草稿（{analyzeCloneJobs.length + drafts.length}）
           </button>
         </div>
       </div>
@@ -321,8 +843,8 @@ export default function ClonePage() {
       <div className="stepper">
         {[
           ['粘贴原爆款链接', '粘贴抖音 / 小红书 / TikTok 分享链接'],
-          ['选商品与云端模型', '全云端多供应商自由选择与路径适配'],
-          ['分镜脚本确认与生成', mode === 'video' ? '支持分镜微调、九宫格审核与存草稿' : '支持图文重算文案与存草稿'],
+          ['选商品与生成模型', mode === 'video' ? '选择目标商品与 Seedance 模型' : '设置参考素材、发布平台与页数'],
+          [mode === 'video' ? '确认分镜并生成' : '确认视觉方案并生成', mode === 'video' ? '保留原片镜头顺序与时间轴' : '逐页出图，再按成图写标题和正文'],
         ].map(([title, hint], index) => {
           const number = index + 1
           return (
@@ -349,17 +871,46 @@ export default function ClonePage() {
                 onChange={(event) => {
                   setSourceUrl(event.target.value)
                   setSourceTitleHint('')
+                  setAnalysis(null)
                 }}
                 placeholder="粘贴抖音 / 小红书 / TikTok 分享链接或分享口令，系统自动提取链接"
               />
               <button type="button" className="btn btn-outline" onClick={openSourceLink} disabled={!extractHttpUrl(effectiveSourceUrl)}>
                 打开原链接 ↗
               </button>
-              <button type="button" className="btn btn-primary" onClick={() => setStep(2)} disabled={!sourceUrl.trim()}>
-                解析链接并进入下一步
+              <button type="button" className="btn btn-primary" onClick={() => setStep(2)} disabled={uploadingSource || (mode === 'video' && !hasSource)}>
+                下一步
               </button>
             </div>
             <span className="help-text">支持直接粘贴包含链接的分享口令，解析时会自动提取其中的原链接。</span>
+            {mode === 'video' ? (
+              <div className="field">
+                <label className="field-label" htmlFor="clone-source-video">上传原视频（链接不可用时）</label>
+                <input id="clone-source-video" type="file" accept=".mp4,.mov,.webm" disabled={uploadingSource || analyzing}
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0]
+                    if (file) void uploadOriginalVideo(file)
+                    event.currentTarget.value = ''
+                  }} />
+                {sourceAsset || uploadingSource ? (
+                  <div className="page-actions">
+                    <span className="help-text">{uploadingSource ? '正在上传原视频…' : sourceAsset?.name}</span>
+                    {sourceAsset && !uploadingSource ? <button type="button" className="text-button" onClick={() => {
+                      setSourceAsset(null)
+                      setAnalysis(null)
+                    }}>移除原视频</button> : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="field">
+                <label className="field-label" htmlFor="clone-reference-copy">参考文案或画面描述（选填）</label>
+                <textarea id="clone-reference-copy" className="textarea" maxLength={5000} value={referenceText} onChange={(event) => {
+                  setReferenceText(event.target.value)
+                  setAnalysis(null)
+                }} placeholder="原帖链接无法获取图片时，可补充正文或画面描述。" />
+              </div>
+            )}
           </div>
         ) : null}
 
@@ -373,7 +924,10 @@ export default function ClonePage() {
                     + 新建商品
                   </button>
                 </span>
-                <Select className="select" value={productId ?? ''} onChange={(event) => setProductId(Number(event.target.value) || null)}>
+                <Select className="select" value={productId ?? ''} disabled={analyzing} onChange={(event) => {
+                  setProductId(Number(event.target.value) || null)
+                  setAnalysis(null)
+                }}>
                   <option value="">不绑定商品，只复刻内容结构</option>
                   {products.map((product) => (
                     <option key={product.id} value={product.id}>
@@ -405,22 +959,55 @@ export default function ClonePage() {
               </div>
             </div>
 
-            <div
-              style={{
-                background: mode === 'video' && !selectedModel?.supportsVideoRef ? 'var(--warning-bg)' : 'var(--success-bg)',
-                border: `1px solid ${mode === 'video' && !selectedModel?.supportsVideoRef ? 'var(--warning-border)' : 'var(--success-border)'}`,
-                borderRadius: 12,
-                padding: '12px 14px',
-                fontSize: 13,
-                color: mode === 'video' && !selectedModel?.supportsVideoRef ? 'var(--warning)' : 'var(--success)',
-              }}
-            >
+            <p className="help-text">
               {mode === 'video'
-                ? selectedModel?.supportsVideoRef
-                  ? '当前模型支持视频参考，可直接参考原视频节奏生成，也可先生成分镜首帧审核；系统不做字幕烧录。'
-                  : '当前模型不支持原视频直接参考，系统将自动使用「关键帧拆解 → 分镜首帧审核 → 图生视频无字幕合成」路径。'
-                : '图文复刻会保留原帖的视觉节奏与内容结构，自动植入目标商品并重新生成标题、正文和配图。'}
-            </div>
+                ? '按原片逐镜解析后，Seedance 参考确认的脚本和商品图直接生成。需要跟随动作的内容会附上原片动作片段。'
+                : '先确认封面与逐页视觉方案。图片全部生成后，系统读取实际成图，再撰写发布标题、正文和话题。'}
+            </p>
+            {mode === 'photo' ? (
+              <>
+              <div className="grid-2">
+                <label className="field">
+                  <span className="field-label">目标发布平台</span>
+                  <Select value={photoPlatform} disabled={analyzing} onChange={(event) => {
+                    setPhotoPlatform(event.target.value)
+                    setAnalysis(null)
+                  }}>
+                    <option value="xiaohongshu">小红书</option>
+                    <option value="douyin">抖音</option>
+                    <option value="general">通用图文</option>
+                  </Select>
+                </label>
+                <label className="field">
+                  <span className="field-label">生成页数</span>
+                  <Select value={photoCount} disabled={analyzing} onChange={(event) => {
+                    setPhotoCount(Number(event.target.value))
+                    setAnalysis(null)
+                  }}>
+                    <option value={0}>自动</option>
+                    {[1, 2, 3, 4, 5].map((count) => <option key={count} value={count}>{count} 页</option>)}
+                  </Select>
+                </label>
+              </div>
+              <div className="grid-2">
+                <div className="field">
+                  <span className="field-label">目标参考图（选填）</span>
+                  <button type="button" className="btn btn-outline" disabled={analyzing} onClick={() => void openPhotoAssets()}>
+                    {photoAssetIds.length ? `已选 ${photoAssetIds.length} 张 · 修改选择` : '从资产库选择图片'}
+                  </button>
+                </div>
+                <label className="field">
+                  <span className="field-label">目标内容要求（选填）</span>
+                  <textarea className="textarea" rows={2} maxLength={2000} value={targetBrief} disabled={analyzing}
+                    placeholder="受众、发布口吻、场景或已确认的卖点"
+                    onChange={(event) => {
+                      setTargetBrief(event.target.value)
+                      setAnalysis(null)
+                    }} />
+                </label>
+              </div>
+              </>
+            ) : null}
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: 10 }}>
               <div className="card" style={{ padding: 14 }}>
@@ -443,13 +1030,17 @@ export default function ClonePage() {
                 <div className="help-text">植入商品</div>
                 <strong style={{ display: 'block', marginTop: 4 }}>{selectedProduct?.name || '不绑定商品'}</strong>
                 <div className="help-text" style={{ marginTop: 4 }}>
-                  {selectedProduct?.images.length || 0} 张参考图
+                  {selectedProduct?.images.length || 0} 张商品图{mode === 'photo' && photoAssetIds.length > 0 ? ` · ${photoAssetIds.length} 张素材图` : ''}
                 </div>
               </div>
               <div className="card" style={{ padding: 14 }}>
                 <div className="help-text">预计消耗</div>
                 <strong className="tabular" style={{ display: 'block', marginTop: 4 }}>
-                  {selectedModel?.source === 'custom' ? '0 积分' : `${(selectedModel?.credits || 0) * (mode === 'video' ? 15 : 4)} 积分`}
+                  {selectedModel?.source === 'custom'
+                    ? '0 积分'
+                    : mode === 'video'
+                      ? `${videoCredits * effectiveVideoDuration} 积分`
+                      : canRender ? `${(selectedModel?.credits || 0) * scenes.length} 积分` : '解析后按页数计算'}
                 </strong>
                 <div className="help-text" style={{ marginTop: 4 }}>
                   {selectedModel?.unit || '按次'}计费
@@ -457,12 +1048,18 @@ export default function ClonePage() {
               </div>
             </div>
 
+            {analyzing ? (
+              <div className="help-text">
+                解析已加入异步任务{analyzeJobId ? ` #${analyzeJobId}` : ''}；刷新页面或从顶部「任务」重新进入都不会丢失进度。
+              </div>
+            ) : null}
+
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
               <button type="button" className="btn btn-outline" onClick={() => setStep(1)}>
                 上一步
               </button>
-              <button type="button" className="btn btn-accent" onClick={analyze} disabled={analyzing}>
-                {analyzing ? '正在拆解原爆款…' : '下一步：拆解并确认脚本'}
+              <button type="button" className="btn btn-accent" onClick={analyze} disabled={analyzing || !hasSource}>
+                {analyzing ? '正在解析原素材…' : mode === 'video' ? '解析原片镜头' : '生成图文逐页方案'}
               </button>
             </div>
           </>
@@ -472,24 +1069,64 @@ export default function ClonePage() {
           <>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
               <div>
-                <div style={{ fontWeight: 600, fontSize: 15 }}>原视频拆解分镜脚本（可直接改词 / 调时长）</div>
+                <div style={{ fontWeight: 600, fontSize: 15 }}>原片分镜与改编要求</div>
                 <div className="help-text">
-                  来源：{sourceTitle} · 商品：{selectedProduct?.name || '未绑定'} · {analysis?.modelNote}
+                  来源：{sourceTitle} · 商品：{selectedProduct?.name || '未绑定'} ·{' '}
+                  {analysis?.analyzedWithVideo
+                    ? `已按原视频 ${(analysis.sourceDuration || 0).toFixed(1)} 秒逐镜分析`
+                    : '请重新解析真实原片'}
                 </div>
+                {analysis?.summary ? (
+                  <div className="help-text" style={{ marginTop: 4 }}>
+                    原片节奏：{analysis.summary}
+                  </div>
+                ) : null}
+                {analysis?.modelNote ? (
+                  <div className="help-text" style={{ marginTop: 4 }}>
+                    {analysis.modelNote}
+                  </div>
+                ) : null}
               </div>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button type="button" className="btn btn-outline btn-sm" onClick={saveDraft}>
                   保存为草稿
                 </button>
-                <button type="button" className="btn btn-outline btn-sm" onClick={() => setPreviewOpen(true)}>
-                  生成九宫格审核
-                </button>
+                {scenes.some((scene) => scene.sourceFrameUrl) ? (
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => setPreviewOpen(true)}>
+                    查看原片关键帧
+                  </button>
+                ) : null}
               </div>
             </div>
 
             <div className="field">
               <span className="field-label">草稿标题</span>
               <input className="input" value={draftTitle} onChange={(event) => setDraftTitle(event.target.value)} placeholder="用于资产归档与草稿箱展示" />
+            </div>
+
+            <div className="grid-3">
+              <label className="field">
+                <span className="field-label">生成时长</span>
+                <Select value={effectiveVideoDuration} onChange={(event) => setVideoDuration(Number(event.target.value))}>
+                  {Array.from({ length: videoMaxDuration - 3 }, (_, index) => index + 4).map((duration) => (
+                    <option key={duration} value={duration}>{duration} 秒</option>
+                  ))}
+                </Select>
+              </label>
+              <label className="field">
+                <span className="field-label">画面比例</span>
+                <Select value={videoRatio} onChange={(event) => setVideoRatio(event.target.value)}>
+                  {['9:16', '16:9', '1:1', '3:4', '4:3', '21:9', 'adaptive'].map((ratio) => (
+                    <option key={ratio} value={ratio}>{ratio === 'adaptive' ? '自适应' : ratio}</option>
+                  ))}
+                </Select>
+              </label>
+              <label className="field">
+                <span className="field-label">分辨率</span>
+                <Select value={effectiveVideoResolution} onChange={(event) => setVideoResolution(event.target.value)}>
+                  {videoResolutions.map((resolution) => <option key={resolution} value={resolution}>{resolution}</option>)}
+                </Select>
+              </label>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -499,7 +1136,7 @@ export default function ClonePage() {
                     key={scene.index}
                     style={{
                       display: 'grid',
-                      gridTemplateColumns: '52px 74px minmax(0,1fr) minmax(0,1fr)',
+                      gridTemplateColumns: 'minmax(3rem, 88px) repeat(2, minmax(0, 1fr))',
                       gap: 10,
                       alignItems: 'center',
                       background: 'var(--bg)',
@@ -508,36 +1145,38 @@ export default function ClonePage() {
                       border: '1px solid var(--border)',
                     }}
                   >
-                    <strong className="tabular">镜 {scene.index}</strong>
-                    <input
-                      className="input tabular"
-                      type="number"
-                      min={1}
-                      max={10}
-                      value={scene.seconds}
+                    <div>
+                      <strong className="tabular">镜 {scene.index}</strong>
+                      <div className="help-text tabular" style={{ marginTop: 2 }}>
+                        {scene.time}
+                      </div>
+                    </div>
+                    <div className="field">
+                      <textarea
+                        className="textarea"
+                        aria-label={`镜头 ${scene.index} 的画面改编要求`}
+                        value={scene.prompt ?? scene.description}
+                        onChange={(event) =>
+                          setScenes((current) =>
+                            current.map((item, idx) => (idx === index ? { ...item, prompt: event.target.value } : item)),
+                          )
+                        }
+                        placeholder="目标画面"
+                      />
+                      <details className="help-text">
+                        <summary>查看原片结构</summary>
+                        <p>{scene.description}</p>
+                        {scene.onscreenText ? <p>原片文字：{scene.onscreenText}</p> : null}
+                      </details>
+                    </div>
+                    <textarea
+                      className="textarea"
+                      aria-label={`镜头 ${scene.index} 的机位与运镜`}
+                      value={scene.camera || ''}
                       onChange={(event) =>
-                        setScenes((current) =>
-                          current.map((item, idx) => (idx === index ? { ...item, seconds: Number(event.target.value) } : item)),
-                        )
+                        setScenes((current) => current.map((item, idx) => (idx === index ? { ...item, camera: event.target.value } : item)))
                       }
-                    />
-                    <input
-                      className="input"
-                      value={scene.description}
-                      onChange={(event) =>
-                        setScenes((current) =>
-                          current.map((item, idx) => (idx === index ? { ...item, description: event.target.value } : item)),
-                        )
-                      }
-                      placeholder="画面描述"
-                    />
-                    <input
-                      className="input"
-                      value={scene.voice}
-                      onChange={(event) =>
-                        setScenes((current) => current.map((item, idx) => (idx === index ? { ...item, voice: event.target.value } : item)))
-                      }
-                      placeholder="口播文案"
+                      placeholder="机位与运镜"
                     />
                   </div>
                 ))
@@ -554,10 +1193,30 @@ export default function ClonePage() {
                 <button type="button" className="btn btn-outline" onClick={analyze} disabled={analyzing}>
                   重新解析
                 </button>
+                {analysis?.sourceVideoKey ? (
+                  <label className="help-text" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={preserveSourceAudio}
+                      onChange={(event) => setPreserveSourceAudio(event.target.checked)}
+                    />
+                    保留有权使用的原片音频
+                  </label>
+                ) : null}
+                <label className="help-text" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <input type="checkbox" checked={generateAudio} onChange={(event) => setGenerateAudio(event.target.checked)} />
+                  生成模型音频
+                </label>
               </div>
-              <button type="button" className="btn btn-accent btn-lg" onClick={() => void render()} disabled={rendering || !scenes.length}>
-                {rendering ? '正在提交…' : '提交生成复刻视频'}
-              </button>
+              {submittedRenderJob ? (
+                <Link to="/clone/history/video" className="btn btn-outline btn-lg">
+                  视频任务 #{submittedRenderJob.id} 已提交 · 查看记录
+                </Link>
+              ) : (
+                <button type="button" className="btn btn-accent btn-lg" onClick={() => void render()} disabled={rendering || analyzing || !canRender || !selectedModel || !selectedProduct}>
+                  {rendering ? '正在提交…' : '直接生成视频'}
+                </button>
+              )}
             </div>
           </>
         ) : null}
@@ -566,36 +1225,89 @@ export default function ClonePage() {
           <>
             <div className="grid-2">
               <div className="card" style={{ padding: 14 }}>
-                <div style={{ fontWeight: 600, marginBottom: 10 }}>原图文重绘组图预览（已自动植入商品）</div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <div className="art-thumb square" style={{ margin: 0 }}>
-                    <Artwork seed={selectedProduct?.seed || 0} label="复刻主图 01" sublabel={selectedProduct?.name || '内容主体'} />
+                <div style={{ fontWeight: 600, marginBottom: 10 }}>图文复刻参考图（原帖封面 + 商品素材）</div>
+                {photoPreviewItems.length ? (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    {photoPreviewItems.map((item) => (
+                      <figure key={item.key} style={{ margin: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <div className="art-thumb square clone-ref-thumb" style={{ margin: 0 }}>
+                          <Artwork seed={item.seed} label={item.label} sublabel={item.sublabel} url={item.url} fit="contain" />
+                        </div>
+                        <figcaption className="help-text" style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                          <span>{item.label}</span>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.sublabel}</span>
+                        </figcaption>
+                      </figure>
+                    ))}
                   </div>
-                  <div className="art-thumb square" style={{ margin: 0 }}>
-                    <Artwork seed={(selectedProduct?.seed || 0) + 2} label="场景细节 02" sublabel="AI 场景迁移" />
-                  </div>
-                </div>
+                ) : (
+                  <EmptyState>暂无真实参考图。请先在商品库为商品上传图片，或确认原帖已采集封面。</EmptyState>
+                )}
               </div>
               <div className="card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <strong>爆款图文标题与正文</strong>
-                  <button
-                    type="button"
-                    className="btn btn-outline btn-sm"
-                    onClick={() => {
-                      if (!analysis) return
-                      setCaptionTitle(analysis.copywriting[1] || analysis.copywriting[0] || captionTitle)
-                      setCaptionBody(`${analysis.copywriting.join('。')}。这套文案已重新组合并补入 ${selectedProduct?.name || '商品'} 的核心卖点。`)
-                      toast('已重新组合图文文案', 'success')
-                    }}
-                  >
-                    重新生成文案
-                  </button>
-                </div>
-                <input className="input" value={captionTitle} onChange={(event) => setCaptionTitle(event.target.value)} placeholder="标题" />
-                <textarea className="textarea" style={{ minHeight: 130 }} value={captionBody} onChange={(event) => setCaptionBody(event.target.value)} placeholder="正文" />
+                <strong>原帖拆解与封面方案</strong>
+                {analysis?.photoStrategy ? (
+                  <>
+                    <div className="help-text">标题钩子：{analysis.photoStrategy.hook}</div>
+                    <div className="help-text">行文节奏：{analysis.photoStrategy.storyStructure}</div>
+                    <div className="help-text">情绪：{analysis.photoStrategy.emotion}</div>
+                    <div className="help-text">封面排版：{analysis.photoStrategy.cover.layout}</div>
+                    <div className="help-text">封面短标题建议：{analysis.photoStrategy.cover.headline}</div>
+                    {analysis.photoStrategy.pendingItems?.map((item) => <div className="help-text" key={item}>{item}</div>)}
+                  </>
+                ) : <div className="help-text">请重新解析，获取与新版复刻流程对应的方案。</div>}
+                <div className="help-text">发布标题、正文和话题会在全部图片生成后撰写，可在图文复刻记录中查看。</div>
               </div>
             </div>
+
+            {scenes.length ? (
+              <div className="card" style={{ padding: 14 }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10 }}>
+                  <strong>图文逐页视觉方案</strong>
+                  <span className="help-text">
+                    {scenes.length} 页 · 原帖参考 {analysis?.sourceImageCount || 0} 张 · 商品参考 {analysis?.productRefCount || 0} 张
+                  </span>
+                </div>
+                {effectiveSourceUrl && !analysis?.sourceImageCount ? (
+                  <p className="clone-record-warning" style={{ marginTop: 10 }}>
+                    这次解析没有取到原帖图片，方案与原帖画面不一致。请先在采集页采集这条笔记，再重新解析。
+                  </p>
+                ) : null}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 10 }}>
+                  {scenes.map((scene, index) => (
+                    <div
+                      key={scene.index}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '54px minmax(0,1fr)',
+                        gap: 10,
+                        alignItems: 'start',
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        background: 'var(--bg)',
+                        border: '1px solid var(--border)',
+                      }}
+                    >
+                      <span className="badge tabular">P{index + 1}</span>
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 }}>
+                          <strong style={{ fontSize: 13.5 }}>{scene.title || `第 ${index + 1} 页`}</strong>
+                          <span className="help-text tabular">{scene.time}</span>
+                        </div>
+                        <div className="help-text" style={{ marginTop: 4 }}>
+                          {scene.description || scene.prompt}
+                        </div>
+                        {scene.layout || scene.lighting || scene.textLayout ? (
+                          <div className="help-text" style={{ marginTop: 4 }}>
+                            {[scene.layout, scene.lighting, scene.textLayout].filter(Boolean).join(' · ')}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             <div className="field">
               <span className="field-label">草稿标题</span>
@@ -611,9 +1323,15 @@ export default function ClonePage() {
                   保存图文草稿
                 </button>
               </div>
-              <button type="button" className="btn btn-accent btn-lg" onClick={() => void render()} disabled={rendering}>
-                {rendering ? '正在提交…' : '提交生成图文成片'}
-              </button>
+              {submittedRenderJob ? (
+                <Link to="/clone/history/photo" className="btn btn-outline btn-lg">
+                  图文任务 #{submittedRenderJob.id} 已提交 · 查看记录
+                </Link>
+              ) : (
+                <button type="button" className="btn btn-accent btn-lg" onClick={() => void render()} disabled={rendering || analyzing || !canRender || !selectedModel}>
+                  {rendering ? '正在提交…' : '提交生成图文成片'}
+                </button>
+              )}
             </div>
           </>
         ) : null}
@@ -621,7 +1339,7 @@ export default function ClonePage() {
 
       <Modal
         open={draftsOpen}
-        title="复刻草稿箱管理"
+        title="解析与草稿"
         onClose={() => setDraftsOpen(false)}
         footer={
           <button type="button" className="btn btn-outline" onClick={() => setDraftsOpen(false)}>
@@ -629,36 +1347,123 @@ export default function ClonePage() {
           </button>
         }
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {drafts.length ? (
-            drafts.map((draft) => (
-              <div key={draft.id} className="card" style={{ padding: '12px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <strong>{draft.title}</strong>
-                    <span className="badge">{draft.status === 'rendered' ? '已生成' : '草稿'}</span>
-                  </div>
-                  <div className="help-text">
-                    {PLATFORM_LABELS[draft.platform] || draft.platform || '未标注平台'} · {new Date(draft.createdAt).toLocaleString()}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button type="button" className="btn btn-outline btn-sm" onClick={() => loadDraft(draft)}>
-                    读取继续
-                  </button>
-                  <button type="button" className="btn btn-outline btn-sm" onClick={() => void renameDraft(draft)}>
-                    改名
-                  </button>
-                  <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => void removeDraft(draft)}>
-                    删除
-                  </button>
-                </div>
-              </div>
-            ))
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {!jobsLoading && !analyzeCloneJobs.length && !drafts.length ? (
+            <EmptyState>暂无解析记录或已保存草稿。</EmptyState>
           ) : (
-            <EmptyState>暂无复刻草稿。</EmptyState>
+            <>
+
+
+              <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <strong style={{ fontSize: 13.5 }}>解析记录</strong>
+                  <span className="badge tabular">{analyzeCloneJobs.length}</span>
+                </div>
+                {analyzeCloneJobs.length ? (
+                  analyzeCloneJobs.map((job) => (
+                    <div key={job.id} className="card" style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <strong style={{ fontSize: 13.5 }}>{job.prompt || '爆款结构解析'}</strong>
+                          <span className={`badge ${jobBadgeClass(job.status)}`}>{jobStatusLabel(job.status)}</span>
+                        </div>
+                        <span className="help-text tabular">#{job.id}</span>
+                      </div>
+                      <div className="help-text">
+                        {job.modelLabel || job.modelId || '平台默认'} · {new Date(job.createdAt).toLocaleString()}
+                      </div>
+                      {job.status === 'failed' && job.errorMessage ? (
+                        <div className="help-text" style={{ color: 'var(--danger)' }}>{job.errorMessage}</div>
+                      ) : null}
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => viewAnalyzeJob(job)}>
+                          查看解析
+                        </button>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => loadJobSource(job)}>
+                          重新解析
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="help-text">暂无解析记录。</div>
+                )}
+              </section>
+
+              <section style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <strong style={{ fontSize: 13.5 }}>已保存草稿</strong>
+                  <span className="badge tabular">{drafts.length}</span>
+                </div>
+                {drafts.length ? (
+                  drafts.map((draft) => (
+                    <div key={draft.id} className="card" style={{ padding: '12px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <strong>{draft.title}</strong>
+                          <span className="badge">{draft.status === 'rendered' ? '已生成' : '草稿'}</span>
+                        </div>
+                        <div className="help-text">
+                          {PLATFORM_LABELS[draft.platform] || draft.platform || '未标注平台'} · {new Date(draft.createdAt).toLocaleString()}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => loadDraft(draft)}>
+                          读取继续
+                        </button>
+                        <button type="button" className="btn btn-outline btn-sm" onClick={() => void renameDraft(draft)}>
+                          改名
+                        </button>
+                        <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => void removeDraft(draft)}>
+                          删除
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <div className="help-text">暂无已保存草稿。</div>
+                )}
+              </section>
+            </>
           )}
+          {jobsLoading ? <div className="help-text">正在加载记录…</div> : null}
         </div>
+      </Modal>
+
+      <Modal
+        open={photoAssetsOpen}
+        title={`选择目标参考图（${photoAssetIds.length}/4）`}
+        onClose={() => setPhotoAssetsOpen(false)}
+        wide
+        footer={<button type="button" className="btn btn-primary" onClick={() => setPhotoAssetsOpen(false)}>完成</button>}
+      >
+        {photoAssetsLoading ? <p className="help-text">正在读取图片素材…</p> : photoAssets.length === 0 && photoAssetIds.length === 0 ? (
+          <EmptyState>资产库暂无可用图片。</EmptyState>
+        ) : (
+          <>
+            {photoAssetIds.length > 0 ? <button type="button" className="text-button" onClick={() => {
+              setPhotoAssetIds([])
+              setAnalysis(null)
+            }}>清空已选图片</button> : null}
+            <div className="grid-4">
+              {photoAssets.map((asset) => {
+                const checked = photoAssetIds.includes(asset.id)
+                return (
+                  <label key={asset.id} className="field">
+                    <div className="art-thumb square clone-ref-thumb">
+                      <Artwork seed={asset.seed} label={asset.name} url={asset.url} fit="contain" />
+                    </div>
+                    <span><input type="checkbox" checked={checked} disabled={!checked && photoAssetIds.length >= 4}
+                      onChange={() => {
+                        setPhotoAssetIds((current) => checked ? current.filter((id) => id !== asset.id) : [...current, asset.id])
+                        setAnalysis(null)
+                      }} /> {asset.name}</span>
+                  </label>
+                )
+              })}
+            </div>
+          </>
+        )}
       </Modal>
 
       <Modal
@@ -710,30 +1515,27 @@ export default function ClonePage() {
 
       <Modal
         open={previewOpen}
-        title="分镜九宫格生图审核"
+        title="原片关键帧"
         onClose={() => setPreviewOpen(false)}
         wide
         footer={
           <>
             <button type="button" className="btn btn-outline" onClick={() => setPreviewOpen(false)}>
-              返回微调
-            </button>
-            <button type="button" className="btn btn-accent" onClick={() => void render()} disabled={rendering}>
-              {rendering ? '正在提交…' : '批准并合成视频'}
+              返回分镜
             </button>
           </>
         }
       >
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,minmax(0,1fr))', gap: 10 }}>
-          {(scenes.length ? scenes : Array.from({ length: 6 }, (_, index) => ({ index }))).slice(0, 6).map((scene, index) => (
-            <div key={(scene.index || index) + index} className="art-thumb square" style={{ margin: 0 }}>
-              <Artwork seed={index} label={`分镜关键帧 #${index + 1}`} sublabel="首帧审核通过" />
-            </div>
+          {scenes.filter((scene) => scene.sourceFrameUrl).map((scene) => (
+            <figure key={scene.index} style={{ margin: 0 }}>
+              <div className="art-thumb square clone-ref-thumb" style={{ margin: 0 }}>
+                <Artwork seed={0} label={`原片镜头 ${scene.index}`} url={scene.sourceFrameUrl} fit="contain" />
+              </div>
+              <figcaption className="help-text">镜头 {scene.index} · {scene.time}</figcaption>
+            </figure>
           ))}
         </div>
-        <p className="help-text" style={{ margin: 0 }}>
-          确认首帧视觉风格一致后，点击「批准并合成视频」进入图生视频阶段。系统不会烧录字幕。
-        </p>
       </Modal>
     </section>
   )

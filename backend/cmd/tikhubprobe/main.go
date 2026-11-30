@@ -77,6 +77,7 @@ func main() {
 	days := flag.Int("days", 0, "published within days")
 	pages := flag.Int("pages", 1, "pages to fetch")
 	limit := flag.Int("limit", 20, "maximum items")
+	videoURL := flag.String("video-url", "", "probe the single-video refresh endpoint with this share url")
 	flag.Parse()
 
 	dsn := os.Getenv("DB_DSN")
@@ -94,6 +95,20 @@ func main() {
 		panic("TikHub config unavailable")
 	}
 	base := strings.TrimRight(config.BaseURL, "/")
+
+	if *videoURL != "" {
+		tikhubClient, err := tikhub.New(tikhub.Config{BaseURL: base, APIKey: key})
+		if err != nil {
+			panic(err)
+		}
+		item, err := tikhubClient.DouyinVideo(context.Background(), "", *videoURL)
+		if err != nil {
+			fmt.Printf("VIDEO_REFRESH error=%v\n", err)
+			return
+		}
+		fmt.Printf("VIDEO_REFRESH id=%s type=%s duration=%d media=%s\n", item.ExternalID, item.ContentType, item.Duration, compact(item.MediaURL, 160))
+		return
+	}
 
 	type test struct {
 		Name   string
@@ -146,6 +161,47 @@ func main() {
 		{
 			Name: "xhs_notes_minimal", Method: http.MethodGet,
 			Path: "/api/v1/xiaohongshu/app_v2/search_notes?keyword=" + url.QueryEscape("冲锋衣") + "&page=1",
+		},
+		{
+			Name: "xhs_notes_video_type", Method: http.MethodGet,
+			Path: "/api/v1/xiaohongshu/app_v2/search_notes?keyword=" + url.QueryEscape("保温杯") +
+				"&page=1&note_type=" + url.QueryEscape("视频笔记"),
+		},
+		{
+			Name: "xhs_notes_video_full", Method: http.MethodGet,
+			Path: "/api/v1/xiaohongshu/app_v2/search_notes?keyword=" + url.QueryEscape("保温杯") +
+				"&page=1&sort_type=general&note_type=" + url.QueryEscape("视频笔记") +
+				"&time_filter=" + url.QueryEscape("不限"),
+		},
+		{
+			Name: "xhs_notes_image_full", Method: http.MethodGet,
+			Path: "/api/v1/xiaohongshu/app_v2/search_notes?keyword=" + url.QueryEscape("保温杯") +
+				"&page=1&sort_type=general&note_type=" + url.QueryEscape("普通笔记") +
+				"&time_filter=" + url.QueryEscape("不限"),
+		},
+		{
+			Name: "xhs_notes_all_baowenbei", Method: http.MethodGet,
+			Path: "/api/v1/xiaohongshu/app_v2/search_notes?keyword=" + url.QueryEscape("保温杯") +
+				"&page=1&sort_type=general&note_type=" + url.QueryEscape("不限") +
+				"&time_filter=" + url.QueryEscape("不限"),
+		},
+		{
+			Name: "xhs_notes_video_chongfengyi", Method: http.MethodGet,
+			Path: "/api/v1/xiaohongshu/app_v2/search_notes?keyword=" + url.QueryEscape("冲锋衣") +
+				"&page=1&sort_type=general&note_type=" + url.QueryEscape("视频笔记") +
+				"&time_filter=" + url.QueryEscape("不限"),
+		},
+		{
+			Name: "xhs_notes_video_source", Method: http.MethodGet,
+			Path: "/api/v1/xiaohongshu/app_v2/search_notes?keyword=" + url.QueryEscape("冲锋衣") +
+				"&page=1&sort_type=general&note_type=" + url.QueryEscape("视频笔记") +
+				"&time_filter=" + url.QueryEscape("不限") + "&source=explore_feed&ai_mode=0",
+		},
+		{
+			Name: "xhs_notes_video_source_baowenbei", Method: http.MethodGet,
+			Path: "/api/v1/xiaohongshu/app_v2/search_notes?keyword=" + url.QueryEscape("保温杯") +
+				"&page=1&sort_type=general&note_type=" + url.QueryEscape("视频笔记") +
+				"&time_filter=" + url.QueryEscape("不限") + "&source=explore_feed&ai_mode=0",
 		},
 		{
 			Name: "xhs_notes_defaults", Method: http.MethodGet,
@@ -239,6 +295,10 @@ func main() {
 				firstID = result.Items[0].ExternalID
 			}
 			fmt.Printf("CLIENT_SEARCH error=%v pages=%d items=%d first=%s\n", searchErr, result.PagesFetched, len(result.Items), firstID)
+			for index, item := range result.Items {
+				fmt.Printf("ITEM %02d heat=%d likes=%d type=%s id=%s title=%s\n",
+					index+1, item.Heat, item.Metrics["likes"], item.ContentType, item.ExternalID, compact(item.Title, 40))
+			}
 		}
 	}
 }

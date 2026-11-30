@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -202,4 +203,50 @@ func newObjectKey(prefix, ext string) string {
 
 func randomObjectID() string {
 	return uuid.NewString()
+}
+
+var browserUnsafeImageTypes = []string{"heif", "heic", "heix", "hevc", "mif1", "avif", "jxl"}
+
+func browserUnsafeImage(mimeType, ext string) bool {
+	value := strings.ToLower(mimeType + " " + ext)
+	for _, marker := range browserUnsafeImageTypes {
+		if strings.Contains(value, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeStoredImage(ctx context.Context, data []byte, mimeType, ext string) ([]byte, string) {
+	if len(data) == 0 || !browserUnsafeImage(mimeType, ext) {
+		return data, ext
+	}
+	converted, err := transcodeImageToJPEG(ctx, data)
+	if err != nil || len(converted) == 0 {
+		return data, ext
+	}
+	return converted, ".jpg"
+}
+
+func transcodeImageToJPEG(ctx context.Context, data []byte) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "sparkstudio-image-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	source := filepath.Join(dir, "source.img")
+	target := filepath.Join(dir, "cover.jpg")
+	if err := os.WriteFile(source, data, 0o600); err != nil {
+		return nil, err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, ffmpegBinary(),
+		"-y", "-hide_banner", "-loglevel", "error",
+		"-i", source, "-frames:v", "1", "-q:v", "3", target,
+	)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("图片转码失败：%s", strings.TrimSpace(string(output)))
+	}
+	return os.ReadFile(target)
 }

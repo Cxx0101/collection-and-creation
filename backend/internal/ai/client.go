@@ -29,12 +29,13 @@ type Provider struct {
 }
 
 type Reference struct {
-	Name string
-	Kind string
-	Role string
-	URL  string
-	MIME string
-	Data []byte
+	StorageKey string
+	Name       string
+	Kind       string
+	Role       string
+	URL        string
+	MIME       string
+	Data       []byte
 }
 
 type ImageRequest struct {
@@ -53,13 +54,19 @@ type TextMessage struct {
 	Text string
 }
 
+type TextOptions struct {
+	JSONOnly  bool
+	MaxTokens int
+}
+
 type VideoRequest struct {
-	Prompt     string
-	Duration   int
-	Ratio      string
-	Resolution string
-	Audio      bool
-	References []Reference
+	OmniReference bool
+	Prompt        string
+	Duration      int
+	Ratio         string
+	Resolution    string
+	Audio         bool
+	References    []Reference
 }
 
 type VideoTask struct {
@@ -86,10 +93,16 @@ func GenerateImage(ctx context.Context, provider Provider, req ImageRequest) (Im
 }
 
 func GenerateText(ctx context.Context, provider Provider, system, prompt string, references []Reference) (string, error) {
+	return GenerateTextWithOptions(ctx, provider, system, prompt, references, TextOptions{})
+}
+
+func GenerateTextWithOptions(
+	ctx context.Context, provider Provider, system, prompt string, references []Reference, options TextOptions,
+) (string, error) {
 	if normalizeProtocol(provider.Protocol) == "google" {
-		return generateGoogleText(ctx, provider, system, prompt, references)
+		return generateGoogleText(ctx, provider, system, prompt, references, options)
 	}
-	return generateOpenAIText(ctx, provider, system, prompt, references)
+	return generateOpenAIText(ctx, provider, system, prompt, references, options)
 }
 
 func SubmitVideo(ctx context.Context, provider Provider, req VideoRequest) (VideoTask, error) {
@@ -300,7 +313,9 @@ func generateOpenAIImage(ctx context.Context, provider Provider, req ImageReques
 	return imageFromPayload(ctx, first)
 }
 
-func generateOpenAIText(ctx context.Context, provider Provider, system, prompt string, references []Reference) (string, error) {
+func generateOpenAIText(
+	ctx context.Context, provider Provider, system, prompt string, references []Reference, options TextOptions,
+) (string, error) {
 	content := make([]interface{}, 0, 1+len(references))
 	content = append(content, map[string]interface{}{"type": "text", "text": prompt})
 	for _, reference := range references {
@@ -315,10 +330,17 @@ func generateOpenAIText(ctx context.Context, provider Provider, system, prompt s
 		messages = append(messages, map[string]interface{}{"role": "system", "content": system})
 	}
 	messages = append(messages, map[string]interface{}{"role": "user", "content": content})
-	payload, err := doJSON(ctx, http.MethodPost, joinURL(provider.BaseURL, "/chat/completions"), provider.APIKey, nil, map[string]interface{}{
+	body := map[string]interface{}{
 		"model": provider.Model, "stream": false,
 		"messages": messages,
-	})
+	}
+	if options.MaxTokens > 0 {
+		body["max_tokens"] = options.MaxTokens
+	}
+	if options.JSONOnly {
+		body["response_format"] = map[string]interface{}{"type": "json_object"}
+	}
+	payload, err := doJSON(ctx, http.MethodPost, joinURL(provider.BaseURL, "/chat/completions"), provider.APIKey, nil, body)
 	if err != nil {
 		return "", err
 	}
@@ -330,12 +352,27 @@ func generateOpenAIText(ctx context.Context, provider Provider, system, prompt s
 	message, _ := choice["message"].(map[string]interface{})
 	text := stringValue(message["content"])
 	if text == "" {
+		if reasoning := stringValue(message["reasoning_content"]); reasoning != "" {
+			return "", fmt.Errorf("文本模型只返回了思考过程，正文为空（%s）", completionStopReason(choice))
+		}
 		return "", errors.New("文本模型返回内容为空")
+	}
+	if reason := stringValue(choice["finish_reason"]); reason == "length" {
+		return "", fmt.Errorf("文本模型输出被长度限制截断（finish_reason=length），已生成 %d 字", len([]rune(text)))
 	}
 	return text, nil
 }
 
-func generateGoogleText(ctx context.Context, provider Provider, system, prompt string, references []Reference) (string, error) {
+func completionStopReason(choice map[string]interface{}) string {
+	if reason := stringValue(choice["finish_reason"]); reason != "" {
+		return "finish_reason=" + reason
+	}
+	return "未给出结束原因"
+}
+
+func generateGoogleText(
+	ctx context.Context, provider Provider, system, prompt string, references []Reference, options TextOptions,
+) (string, error) {
 	parts := make([]interface{}, 0, 1+len(references))
 	parts = append(parts, map[string]interface{}{"text": prompt})
 	for _, reference := range references {
@@ -347,12 +384,23 @@ func generateGoogleText(ctx context.Context, provider Provider, system, prompt s
 	}
 	base := ensureGoogleBase(provider.BaseURL)
 	endpoint := joinURL(base, "/models/"+url.PathEscape(provider.Model)+":generateContent")
-	payload, err := doJSON(ctx, http.MethodPost, endpoint, "", map[string]string{
-		"x-goog-api-key": provider.APIKey,
-	}, map[string]interface{}{
+	generation := map[string]interface{}{}
+	if options.JSONOnly {
+		generation["responseMimeType"] = "application/json"
+	}
+	if options.MaxTokens > 0 {
+		generation["maxOutputTokens"] = options.MaxTokens
+	}
+	requestBody := map[string]interface{}{
 		"system_instruction": map[string]interface{}{"parts": []interface{}{map[string]interface{}{"text": system}}},
 		"contents":           []interface{}{map[string]interface{}{"role": "user", "parts": parts}},
-	})
+	}
+	if len(generation) > 0 {
+		requestBody["generationConfig"] = generation
+	}
+	payload, err := doJSON(ctx, http.MethodPost, endpoint, "", map[string]string{
+		"x-goog-api-key": provider.APIKey,
+	}, requestBody)
 	if err != nil {
 		return "", err
 	}
@@ -370,6 +418,9 @@ func generateGoogleText(ctx context.Context, provider Provider, system, prompt s
 	}
 	if builder.Len() == 0 {
 		return "", errors.New("Google 文本模型返回内容为空")
+	}
+	if reason := stringValue(candidate["finishReason"]); reason == "MAX_TOKENS" {
+		return "", fmt.Errorf("文本模型输出被长度限制截断（finishReason=MAX_TOKENS），已生成 %d 字", len([]rune(builder.String())))
 	}
 	return builder.String(), nil
 }
@@ -390,8 +441,13 @@ func submitArkVideo(ctx context.Context, provider Provider, req VideoRequest) (V
 		role := strings.TrimSpace(reference.Role)
 		if role == "" || role == "source" || strings.HasPrefix(role, "try_on_") || strings.HasPrefix(role, "apparel_") {
 			role = "reference_image"
+		} else if role != "reference_image" && role != "first_frame" && role != "last_frame" {
+			role = "reference_image"
 		}
 		imageURL := strings.TrimSpace(reference.URL)
+		if req.OmniReference && len(reference.Data) > 0 {
+			imageURL = "data:" + referenceMIME(reference) + ";base64," + base64.StdEncoding.EncodeToString(reference.Data)
+		}
 		if imageURL == "" {
 			return VideoTask{}, fmt.Errorf("参考图片「%s」缺少可供模型读取的 URL", reference.Name)
 		}
@@ -402,11 +458,15 @@ func submitArkVideo(ctx context.Context, provider Provider, req VideoRequest) (V
 			},
 		})
 	}
-	payload, err := doJSON(ctx, http.MethodPost, joinURL(provider.BaseURL, "/contents/generations/tasks"), provider.APIKey, nil, map[string]interface{}{
+	body := map[string]interface{}{
 		"model": provider.Model, "content": content, "duration": maxInt(req.Duration, 4),
 		"ratio": defaultString(req.Ratio, "9:16"), "resolution": defaultString(req.Resolution, "720p"),
 		"generate_audio": req.Audio, "watermark": false,
-	})
+	}
+	if req.OmniReference {
+		body["omni_reference_task_type"] = "reference"
+	}
+	payload, err := doJSON(ctx, http.MethodPost, joinURL(provider.BaseURL, "/contents/generations/tasks"), provider.APIKey, nil, body)
 	if err != nil {
 		return VideoTask{}, err
 	}
