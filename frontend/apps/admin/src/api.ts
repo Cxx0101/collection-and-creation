@@ -25,7 +25,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   const res = await fetch(`/api/v1${path}`, { ...options, headers })
   const payload = await res.json().catch(() => null)
   if (!res.ok || !payload || payload.code !== 0) {
-    if (res.status === 401) {
+    if (res.status === 401 && token && getToken() === token) {
       setToken(null)
       if (!window.location.pathname.endsWith('/login')) window.location.href = '/admin/login'
     }

@@ -11,6 +11,7 @@ type User struct {
 	Phone          string     `gorm:"size:32;uniqueIndex" json:"phone"`
 	PasswordHash   string     `gorm:"size:255" json:"-"`
 	Nickname       string     `gorm:"size:64" json:"nickname"`
+	AvatarKey      string     `gorm:"size:255" json:"-"`
 	Role           string     `gorm:"size:16;index" json:"role"`
 	Status         string     `gorm:"size:16;default:active" json:"status"`
 	TokenVersion   int        `gorm:"default:1" json:"-"`
@@ -30,13 +31,14 @@ type SystemSetting struct {
 }
 
 type SmsCode struct {
-	ID        uint       `gorm:"primaryKey" json:"id"`
-	Phone     string     `gorm:"size:32;index" json:"phone"`
-	Scene     string     `gorm:"size:32" json:"scene"`
-	CodeHash  string     `gorm:"size:128" json:"-"`
-	ExpiresAt time.Time  `json:"expiresAt"`
-	UsedAt    *time.Time `json:"usedAt"`
-	CreatedAt time.Time  `json:"createdAt"`
+	ID             uint       `gorm:"primaryKey" json:"id"`
+	Phone          string     `gorm:"size:32;index" json:"phone"`
+	Scene          string     `gorm:"size:32" json:"scene"`
+	CodeHash       string     `gorm:"size:128" json:"-"`
+	FailedAttempts int        `gorm:"default:0;not null" json:"-"`
+	ExpiresAt      time.Time  `json:"expiresAt"`
+	UsedAt         *time.Time `json:"usedAt"`
+	CreatedAt      time.Time  `json:"createdAt"`
 }
 
 type CreditPackage struct {
@@ -67,12 +69,17 @@ type PaymentOrder struct {
 	Status          string     `gorm:"size:16;index" json:"status"`
 	PayURL          string     `gorm:"size:1024" json:"payUrl"`
 	PayMode         string     `gorm:"size:16" json:"payMode"`
-	ExternalTradeNo string     `gorm:"size:128" json:"externalTradeNo"`
+	ExternalTradeNo string     `gorm:"size:128;index" json:"externalTradeNo"`
 	PaidAt          *time.Time `json:"paidAt"`
 	ExpiresAt       time.Time  `json:"expiresAt"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	UpdatedAt       time.Time  `json:"updatedAt"`
 	QRCodeURL       string     `gorm:"-" json:"qrCodeUrl,omitempty"`
+}
+
+type PaymentTrade struct {
+	Key     string `gorm:"primaryKey;size:64"`
+	OrderNo string `gorm:"size:64;not null"`
 }
 
 type CreditTransaction struct {
@@ -303,13 +310,37 @@ type Workflow struct {
 	OwnerUserID      uint       `gorm:"index" json:"ownerUserId"`
 	Name             string     `gorm:"size:128" json:"name"`
 	Schedule         string     `gorm:"size:64" json:"schedule"`
+	ScheduleJSON     string     `gorm:"type:text" json:"-"`
 	Enabled          bool       `gorm:"default:true" json:"enabled"`
 	NodesJSON        string     `gorm:"type:longtext" json:"nodes"`
+	SettingsJSON     string     `gorm:"type:longtext" json:"-"`
 	EstimatedCredits int        `json:"estimatedCredits"`
 	LastRun          string     `gorm:"size:128" json:"lastRun"`
 	LastRunAt        *time.Time `json:"lastRunAt"`
+	ScheduleSince    *time.Time `json:"-"`
+	LastScheduleAt   *time.Time `json:"-"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	UpdatedAt        time.Time  `json:"updatedAt"`
+}
+
+type WorkflowRun struct {
+	ID              uint       `gorm:"primaryKey" json:"id"`
+	WorkflowID      uint       `gorm:"index:idx_workflow_run_status,priority:1" json:"workflowId"`
+	OwnerUserID     uint       `gorm:"index" json:"-"`
+	Trigger         string     `gorm:"size:16" json:"trigger"`
+	Status          string     `gorm:"size:16;index;index:idx_workflow_run_status,priority:2" json:"status"`
+	Stage           string     `gorm:"size:16" json:"stage"`
+	Tool            string     `gorm:"size:32" json:"tool,omitempty"`
+	SettingsJSON    string     `gorm:"type:text" json:"-"`
+	CollectionID    uint       `json:"collectionId"`
+	AnalysisJobID   uint       `json:"analysisJobId,omitempty"`
+	StudioJobID     uint       `json:"studioJobId"`
+	CollectionCount int        `json:"collectionCount"`
+	AssetCount      int        `json:"assetCount"`
+	CreditsUsed     int64      `json:"creditsUsed"`
+	ErrorMessage    string     `gorm:"type:text" json:"errorMessage"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	CompletedAt     *time.Time `json:"completedAt"`
 }
 
 type CloneDraft struct {
@@ -322,4 +353,24 @@ type CloneDraft struct {
 	Seed        int       `json:"seed"`
 	CreatedAt   time.Time `json:"createdAt"`
 	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+type Inspiration struct {
+	ID          uint               `gorm:"primaryKey"`
+	Title       string             `gorm:"size:120"`
+	Category    string             `gorm:"size:48"`
+	Kind        string             `gorm:"size:10;index"`
+	Prompt      string             `gorm:"type:text"`
+	Media       []InspirationMedia `gorm:"serializer:json;type:text"`
+	CoverIndex  int
+	Revision    uint
+	PublishedAt *time.Time `gorm:"index"`
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type InspirationMedia struct {
+	Key      string
+	Name     string
+	MimeType string
 }

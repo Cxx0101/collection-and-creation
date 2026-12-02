@@ -3,35 +3,27 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { api, del } from '../api'
 import { useApp } from '../AppContext'
 import { ConfirmModal } from '../components'
+import { BrandIdentity, UserAvatar } from '../Brand'
 import type { StudioJob } from '../types'
 import {
   CloneIcon,
   DownloadIcon,
   FolderIcon,
   GridIcon,
-  ProofMarkIcon,
+  PulseIcon,
   SearchIcon,
+  SparkIcon,
   StudioIcon,
-  UserIcon,
   WalletIcon,
-  CloseIcon,
 } from '../icons'
 
 const NAV_ITEMS = [
   { id: 'home', label: '广场', to: '/', icon: GridIcon },
+  { id: 'inspiration', label: '灵感', to: '/inspiration', icon: SparkIcon },
   { id: 'collect', label: '采集', to: '/collect', icon: DownloadIcon },
   { id: 'studio', label: '创作', to: '/studio', icon: StudioIcon },
   { id: 'clone', label: '复刻', to: '/clone', icon: CloneIcon },
   { id: 'library', label: '资产', to: '/library', icon: FolderIcon },
-  { id: 'credits', label: '积分', to: '/credits', icon: WalletIcon },
-]
-
-const MOBILE_ITEMS = [
-  { id: 'home', label: '广场', to: '/', icon: GridIcon },
-  { id: 'collect', label: '采集', to: '/collect', icon: DownloadIcon },
-  { id: 'studio', label: '创作', to: '/studio', icon: StudioIcon },
-  { id: 'clone', label: '复刻', to: '/clone', icon: CloneIcon },
-  { id: 'credits', label: '积分', to: '/credits', icon: WalletIcon },
 ]
 
 function navClass({ isActive }: { isActive: boolean }, base: string) {
@@ -87,6 +79,15 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
     return () => window.clearInterval(timer)
   }, [loadJobs])
 
+  useEffect(() => {
+    if (!drawerOpen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !deleteJob) setDrawerOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [drawerOpen, deleteJob])
+
   const openTasks = () => setDrawerOpen(true)
   const submitSearch = () => {
     if (!search.trim()) return
@@ -118,69 +119,81 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <div className="topbar-left">
-          <button type="button" className="brand" onClick={() => navigate('/')} aria-label="返回灵感广场">
-            <span className="brand-mark" aria-hidden="true">
-              <ProofMarkIcon size={17} />
-            </span>
-            <span className="brand-text">
-              星芒创作 <span className="brand-en">SparkStudio</span>
-            </span>
-          </button>
-          <div className="topbar-search">
-            <SearchIcon size={15} />
-            <input
-              type="search"
-              placeholder="搜索作品或粘贴链接"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              onKeyDown={(event) => event.key === 'Enter' && submitSearch()}
-            />
-          </div>
+      <aside className="sidebar">
+        <button type="button" className="brand" onClick={() => navigate('/')} aria-label="返回灵感广场">
+          <BrandIdentity />
+        </button>
+
+        <div className="sidebar-search">
+          <SearchIcon size={15} />
+          <input
+            type="search"
+            placeholder="搜索作品或粘贴链接"
+            aria-label="搜索作品或粘贴链接"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => event.key === 'Enter' && submitSearch()}
+          />
         </div>
 
-        <div className="topbar-right">
+        <nav className="sidebar-nav" aria-label="主导航">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon
+            return (
+              <NavLink key={item.id} to={item.to} end={item.to === '/'} className={(state) => navClass(state, 'rail-item')}>
+                <Icon size={18} />
+                <span className="rail-label">{item.label}</span>
+              </NavLink>
+            )
+          })}
+        </nav>
+
+        <div className="rail-group">
+          <span className="rail-group-label">工作台</span>
+          <button type="button" className="rail-item rail-action" onClick={openTasks} aria-label="查看后台任务进度">
+            <PulseIcon size={18} />
+            <span className="rail-label">任务</span>
+            {activeJobs > 0 ? <span className="rail-count tabular">{activeJobs}</span> : null}
+          </button>
+          <NavLink to="/credits" className={({ isActive }) => navClass({ isActive }, 'rail-item')} aria-label="查看并充值共用积分">
+            <WalletIcon size={18} />
+            <span className="rail-label">积分</span>
+            <span className="rail-count tabular">{(user?.credits ?? 0).toLocaleString()}</span>
+          </NavLink>
+        </div>
+
+        <div className="rail-spacer" />
+
+        <button type="button" className="rail-user" onClick={() => navigate('/profile')} aria-label="个人中心与自定义模型绑定">
+          <UserAvatar src={user?.avatarUrl} name={user?.nickname} />
+          <span className="rail-user-text">
+            <span className="rail-user-name">{user?.nickname || '创作者'}</span>
+            {/* <span className="rail-user-sub">个人中心与模型绑定</span> */}
+          </span>
+        </button>
+      </aside>
+
+      <header className="mobile-top">
+        <button type="button" className="brand" onClick={() => navigate('/')} aria-label="返回灵感广场">
+          <BrandIdentity />
+        </button>
+        <div className="mobile-top-actions">
+          <NavLink to="/credits" className="pill-btn" aria-label="查看并充值共用积分">
+            <WalletIcon size={16} />
+            <span>积分</span>
+          </NavLink>
           <button type="button" className="pill-btn" onClick={openTasks} aria-label="查看后台任务进度">
-            {activeJobs > 0 ? <span className="task-dot" aria-hidden="true" /> : null}
-            <span>任务</span>
+            <PulseIcon size={16} />
             <span className="badge tabular">{activeJobs}</span>
           </button>
-
-          <button type="button" className="pill-btn credit-pill" onClick={() => navigate('/credits')} aria-label="查看并充值共用积分">
-            <WalletIcon size={15} />
-            <span className="tabular">
-              可用 <strong>{(user?.credits ?? 0).toLocaleString()}</strong>
-            </span>
-            <span className="credit-recharge-lbl">充值</span>
-          </button>
-
           <button type="button" className="user-chip" onClick={() => navigate('/profile')} aria-label="个人中心与自定义模型绑定">
-            <span className="avatar-circle">{user?.nickname?.charAt(0) || '创'}</span>
-            <span>{user?.nickname || '创作者'}</span>
+            <UserAvatar src={user?.avatarUrl} name={user?.nickname} />
           </button>
         </div>
       </header>
 
-      <nav className="rail" aria-label="主导航">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon
-          return (
-            <NavLink key={item.id} to={item.to} end={item.to === '/'} className={(state) => navClass(state, 'rail-item')}>
-              <Icon size={19} />
-              <span>{item.label}</span>
-            </NavLink>
-          )
-        })}
-        <div className="rail-spacer" />
-        <NavLink to="/profile" className={({ isActive }) => navClass({ isActive }, 'rail-item')}>
-          <UserIcon size={19} />
-          <span>我的</span>
-        </NavLink>
-      </nav>
-
       <nav className="mobile-tabs" aria-label="移动端主导航">
-        {MOBILE_ITEMS.map((item) => {
+        {NAV_ITEMS.map((item) => {
           const Icon = item.icon
           return (
             <NavLink key={item.id} to={item.to} end={item.to === '/'} className={(state) => navClass(state, 'mobile-tab-btn')}>
@@ -196,11 +209,11 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
       </main>
 
       {drawerOpen ? (
-        <div className="drawer-backdrop open" onClick={(event) => event.target === event.currentTarget && setDrawerOpen(false)} role="dialog" aria-modal="true">
-          <div className="drawer-panel">
+        <div className="drawer-backdrop open" onClick={(event) => event.target === event.currentTarget && setDrawerOpen(false)} role="presentation">
+          <div className="drawer-panel" role="dialog" aria-modal="true" aria-label="异步任务与积分冻结状态">
             <div className="modal-head">
               <h3>异步任务与积分冻结状态</h3>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => setDrawerOpen(false)}>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => setDrawerOpen(false)} aria-label="关闭异步任务面板">
                 关闭
               </button>
             </div>
@@ -270,16 +283,20 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
                 ))
               ) : (
                 <div className="help-text" style={{ textAlign: 'center', padding: '40px 10px' }}>
-                  暂无进行中的异步任务
+                  暂无异步任务
                 </div>
               )}
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/library', { state: { tab: 'assets' } })} style={{ marginTop: 8 }}>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => {
+                setDrawerOpen(false)
+                navigate('/library', { state: { tab: 'assets' } })
+              }} style={{ marginTop: 8 }}>
                 前往个人资产库查看产物
               </button>
               <button
                 type="button"
                 className="btn btn-outline btn-sm"
                 onClick={() => {
+                  setDrawerOpen(false)
                   logout()
                   navigate('/login')
                 }}

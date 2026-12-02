@@ -27,11 +27,15 @@ import (
 )
 
 func (s *Server) storageEngine() (storage.Engine, error) {
+	return s.storageEngineWithLocalDir(s.UploadDir)
+}
+
+func (s *Server) storageEngineWithLocalDir(localDir string) (storage.Engine, error) {
 	var cfg models.StorageConfig
 	err := s.DB.Where("enabled = ?", true).Order("id desc").First(&cfg).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return storage.New(storage.Config{
-			Provider: "local", LocalDir: s.UploadDir, LocalBaseURL: s.PublicURL,
+			Provider: "local", LocalDir: localDir, LocalBaseURL: s.PublicURL,
 		})
 	}
 	if err != nil {
@@ -44,7 +48,7 @@ func (s *Server) storageEngine() (storage.Engine, error) {
 	return storage.New(storage.Config{
 		Provider: cfg.Provider, Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
 		AccessKey: cfg.AccessKey, SecretKey: secret, PublicBaseURL: cfg.PublicBaseURL,
-		LocalDir: s.UploadDir, LocalBaseURL: s.PublicURL,
+		LocalDir: localDir, LocalBaseURL: s.PublicURL,
 	})
 }
 
@@ -159,7 +163,7 @@ func validMediaSignature(key, signature string) bool {
 
 func (s *Server) MediaFile(c *gin.Context) {
 	key := strings.TrimPrefix(c.Param("key"), "/")
-	if key == "" || strings.Contains(key, "..") {
+	if key == "" || sanitizeObjectKey(key) != key || strings.ContainsAny(key, "\\:") {
 		Fail(c, http.StatusNotFound, "文件不存在")
 		return
 	}
@@ -167,7 +171,13 @@ func (s *Server) MediaFile(c *gin.Context) {
 		Fail(c, http.StatusForbidden, "文件访问签名无效")
 		return
 	}
-	reader, err := s.openObject(c.Request.Context(), key)
+	ctx := c.Request.Context()
+	engine, err := s.storageEngine()
+	if err != nil {
+		Fail(c, http.StatusServiceUnavailable, "对象存储暂不可用")
+		return
+	}
+	reader, err := engine.Open(ctx, key)
 	if err != nil {
 		Fail(c, http.StatusNotFound, "文件不存在或对象存储不可用")
 		return
@@ -182,8 +192,20 @@ func (s *Server) MediaFile(c *gin.Context) {
 		disposition = "attachment"
 	}
 	c.Header("Content-Type", contentType)
+	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Disposition", fmt.Sprintf(`%s; filename*=UTF-8''%s`, disposition, url.PathEscape(filepath.Base(key))))
 	c.Header("Cache-Control", "private, max-age=86400")
+	if content, ok := reader.(io.ReadSeeker); ok {
+		http.ServeContent(c.Writer, c.Request, path.Base(key), time.Time{}, content)
+		return
+	}
+	if c.GetHeader("Range") != "" && disposition == "inline" && strings.HasPrefix(contentType, "video/") {
+		if signed, err := engine.SignedURL(ctx, key, 5*time.Minute); err == nil {
+			c.Header("Cache-Control", "private, no-store")
+			c.Redirect(http.StatusTemporaryRedirect, signed)
+			return
+		}
+	}
 	if _, err := io.Copy(c.Writer, reader); err != nil && !errors.Is(err, context.Canceled) {
 		_ = c.Error(err)
 	}

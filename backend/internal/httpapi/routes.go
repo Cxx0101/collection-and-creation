@@ -1,13 +1,32 @@
 package httpapi
 
-import "github.com/gin-gonic/gin"
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
 
 func (s *Server) RegisterRoutes(r *gin.Engine) {
 	api := r.Group("/api/v1")
+	api.Use(func(c *gin.Context) {
+		for _, param := range c.Params {
+			if (param.Key == "id" || param.Key == "modelId") && IDParam(c, param.Key) == 0 {
+				Fail(c, http.StatusBadRequest, "资源 ID 无效")
+				return
+			}
+		}
+		c.Next()
+	})
 	{
-		api.GET("/health", func(c *gin.Context) { OK(c, gin.H{"status": "ok"}) })
+		api.GET("/health", s.Health)
 		api.GET("/public/config", s.PublicConfig)
+		api.GET("/public/inspirations", s.ListPublicInspirations)
+		api.GET("/public/inspirations/:id", s.GetPublicInspiration)
+		api.GET("/public/inspirations/:id/media/:file", s.PublicInspirationMedia)
 		api.GET("/media/*key", s.MediaFile)
+		api.HEAD("/media/*key", s.MediaFile)
 
 		auth := api.Group("/auth")
 		{
@@ -30,10 +49,12 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 		{
 			authed.GET("/me", s.Me)
 			authed.PATCH("/me", s.UpdateMe)
+			authed.POST("/me/avatar", s.UploadAvatar)
 			authed.POST("/me/password", s.ChangePassword)
 			authed.GET("/me/summary", s.MeSummary)
 
 			authed.GET("/models/catalog", s.ModelCatalog)
+			authed.GET("/inspirations/:id/prompt", s.GetInspirationPrompt)
 
 			authed.GET("/credit/orders", s.ListMyOrders)
 			authed.POST("/credit/orders", s.CreateOrder)
@@ -42,7 +63,6 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 			authed.GET("/credit/ledger", s.ListMyLedger)
 
 			authed.GET("/assets", s.ListAssets)
-			authed.POST("/assets", s.CreateAssetRecord)
 			authed.POST("/assets/upload", s.UploadAsset)
 			authed.DELETE("/assets/:id", s.DeleteAsset)
 			authed.POST("/assets/batch-delete", s.BatchDeleteAssets)
@@ -77,7 +97,9 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 			authed.GET("/workflows", s.ListWorkflows)
 			authed.POST("/workflows", s.CreateWorkflow)
 			authed.PUT("/workflows/:id", s.UpdateWorkflow)
+			authed.PATCH("/workflows/:id/enabled", s.UpdateWorkflowEnabled)
 			authed.DELETE("/workflows/:id", s.DeleteWorkflow)
+			authed.GET("/workflows/:id/runs", s.ListWorkflowRuns)
 			authed.POST("/workflows/:id/run", s.RunWorkflow)
 
 			authed.GET("/profile/providers", s.ListUserProviders)
@@ -106,6 +128,11 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 		admin.Use(s.AuthRequired(), s.AdminRequired())
 		{
 			admin.GET("/stats", s.AdminStats)
+			admin.GET("/inspirations", s.AdminListInspirations)
+			admin.GET("/inspirations/:id", s.AdminGetInspiration)
+			admin.POST("/inspirations", s.AdminSaveInspiration)
+			admin.POST("/inspirations/analyze", s.AdminAnalyzeInspiration)
+			admin.PUT("/inspirations/:id", s.AdminSaveInspiration)
 			admin.GET("/trend", s.AdminTrend)
 			admin.GET("/users", s.AdminListUsers)
 			admin.POST("/users", s.AdminCreateUser)
@@ -123,6 +150,8 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 
 			admin.GET("/settings", s.AdminGetSettings)
 			admin.PUT("/settings", s.AdminUpdateSettings)
+			admin.GET("/branding", s.AdminGetBranding)
+			admin.PUT("/branding", s.AdminUpdateBranding)
 			admin.GET("/providers", s.AdminListProviders)
 			admin.POST("/providers", s.AdminCreateProvider)
 			admin.PUT("/providers/:id", s.AdminUpdateProvider)
@@ -143,4 +172,15 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 			admin.GET("/ledger", s.AdminListLedger)
 		}
 	}
+}
+
+func (s *Server) Health(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+	defer cancel()
+	db, err := s.DB.DB()
+	if err != nil || db.PingContext(ctx) != nil {
+		Fail(c, http.StatusServiceUnavailable, "数据库连接不可用")
+		return
+	}
+	OK(c, gin.H{"status": "ok"})
 }

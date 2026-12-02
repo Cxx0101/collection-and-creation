@@ -3,7 +3,8 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ApiError, api, del, post, put } from '../api'
 import { useApp } from '../AppContext'
 import { Artwork } from '../Artwork'
-import { EmptyState, Modal } from '../components'
+import { ConfirmModal, EmptyState, Modal } from '../components'
+import { UploadIcon } from '../icons'
 import { Select } from '../Select'
 import type { Asset, CloneDraft, CollectionItem, ModelCatalog, ModelOption, Product, StudioJob } from '../types'
 import { PLATFORM_LABELS, parseJobParams, type CloneMode } from './CloneHistory'
@@ -217,6 +218,12 @@ function modelLabel(model: ModelOption) {
 }
 
 export default function ClonePage() {
+  const { key, state } = useLocation()
+  const incoming = state as { analyzeJobId?: number; sourceUrl?: string; reuseRecord?: boolean } | null
+  return <CloneWorkbench key={incoming?.analyzeJobId || (incoming?.sourceUrl && !incoming.reuseRecord) ? key : 'workbench'} />
+}
+
+function CloneWorkbench() {
   const { toast, refreshUser, user } = useApp()
   const location = useLocation()
   const navigate = useNavigate()
@@ -280,6 +287,8 @@ export default function ClonePage() {
   const [photoPlatform, setPhotoPlatform] = useState(saved?.photoPlatform ?? 'xiaohongshu')
   const [photoCount, setPhotoCount] = useState(saved?.photoCount ?? 0)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [deleteDraft, setDeleteDraft] = useState<CloneDraft | null>(null)
+  const [confirmDraftLoad, setConfirmDraftLoad] = useState<CloneDraft | null>(null)
   const [draftTitle, setDraftTitle] = useState(saved?.draftTitle || '')
   const [productOpen, setProductOpen] = useState(false)
   const [savingProduct, setSavingProduct] = useState(false)
@@ -683,17 +692,23 @@ export default function ClonePage() {
   }
 
   const removeDraft = async (draft: CloneDraft) => {
-    if (!window.confirm(`删除草稿「${draft.title}」？`)) return
     try {
       await del(`/clone/drafts/${draft.id}`)
       setDrafts((current) => current.filter((row) => row.id !== draft.id))
       toast('草稿已删除')
     } catch (error) {
       toast(error instanceof Error ? error.message : '草稿删除失败', 'error')
+    } finally {
+      setDeleteDraft(null)
     }
   }
 
-  const loadDraft = (draft: CloneDraft) => {
+  const loadDraft = (draft: CloneDraft, force = false) => {
+    if (!force && scenes.length && !analysis) {
+      setConfirmDraftLoad(draft)
+      return
+    }
+    setConfirmDraftLoad(null)
     setSourceUrl(draft.sourceUrl || '')
     setSourceTitleHint('')
     setDraftTitle(draft.title)
@@ -843,7 +858,7 @@ export default function ClonePage() {
       <div className="stepper">
         {[
           ['粘贴原爆款链接', '粘贴抖音 / 小红书 / TikTok 分享链接'],
-          ['选商品与生成模型', mode === 'video' ? '选择目标商品与 Seedance 模型' : '设置参考素材、发布平台与页数'],
+          ['选商品与生成模型', mode === 'video' ? '选择目标商品与生成视频模型' : '设置参考素材、发布平台与页数'],
           [mode === 'video' ? '确认分镜并生成' : '确认视觉方案并生成', mode === 'video' ? '保留原片镜头顺序与时间轴' : '逐页出图，再按成图写标题和正文'],
         ].map(([title, hint], index) => {
           const number = index + 1
@@ -885,20 +900,63 @@ export default function ClonePage() {
             <span className="help-text">支持直接粘贴包含链接的分享口令，解析时会自动提取其中的原链接。</span>
             {mode === 'video' ? (
               <div className="field">
-                <label className="field-label" htmlFor="clone-source-video">上传原视频（链接不可用时）</label>
-                <input id="clone-source-video" type="file" accept=".mp4,.mov,.webm" disabled={uploadingSource || analyzing}
-                  onChange={(event) => {
-                    const file = event.currentTarget.files?.[0]
+                <span className="field-label">上传原视频<span className="collection-field-note">链接不可用时使用</span></span>
+                <label
+                  className={`asset-upload-dropzone clone-video-upload${sourceAsset ? ' has-file' : ''}${uploadingSource ? ' is-uploading' : ''}`}
+                  htmlFor="clone-source-video"
+                  aria-disabled={uploadingSource || analyzing}
+                  onDragOver={(event) => {
+                    if (!uploadingSource && !analyzing) event.preventDefault()
+                  }}
+                  onDrop={(event) => {
+                    if (uploadingSource || analyzing) return
+                    event.preventDefault()
+                    const file = event.dataTransfer.files?.[0]
                     if (file) void uploadOriginalVideo(file)
-                    event.currentTarget.value = ''
-                  }} />
-                {sourceAsset || uploadingSource ? (
-                  <div className="page-actions">
-                    <span className="help-text">{uploadingSource ? '正在上传原视频…' : sourceAsset?.name}</span>
-                    {sourceAsset && !uploadingSource ? <button type="button" className="text-button" onClick={() => {
+                  }}
+                >
+                  <input
+                    id="clone-source-video"
+                    className="asset-upload-input"
+                    type="file"
+                    accept=".mp4,.mov,.webm,video/mp4,video/quicktime,video/webm"
+                    disabled={uploadingSource || analyzing}
+                    onClick={(event) => {
+                      event.currentTarget.value = ''
+                    }}
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0]
+                      if (file) void uploadOriginalVideo(file)
+                    }}
+                  />
+                  <span className="asset-upload-icon" aria-hidden="true">
+                    <UploadIcon size={19} />
+                  </span>
+                  <span className="asset-upload-copy">
+                    <strong title={sourceAsset?.name}>
+                      {uploadingSource ? '正在上传原视频…' : sourceAsset?.name || '选择或拖入本地视频'}
+                    </strong>
+                    <small>
+                      {uploadingSource
+                        ? '上传完成后会自动关联到本轮复刻'
+                        : sourceAsset
+                          ? '已关联到本轮复刻，可重新选择替换'
+                          : '支持 MP4 / MOV / WebM，单个文件不超过 200 MB'}
+                    </small>
+                  </span>
+                  <span className="asset-upload-action">
+                    {uploadingSource ? '上传中' : sourceAsset ? '重新选择' : '选择文件'}
+                  </span>
+                </label>
+                {sourceAsset && !uploadingSource ? (
+                  <div className="clone-video-upload-foot">
+                    <span className="badge badge-success">已上传</span>
+                    <button type="button" className="clone-video-remove" onClick={() => {
                       setSourceAsset(null)
                       setAnalysis(null)
-                    }}>移除原视频</button> : null}
+                    }}>
+                      移除原视频
+                    </button>
                   </div>
                 ) : null}
               </div>
@@ -1050,7 +1108,7 @@ export default function ClonePage() {
 
             {analyzing ? (
               <div className="help-text">
-                解析已加入异步任务{analyzeJobId ? ` #${analyzeJobId}` : ''}；刷新页面或从顶部「任务」重新进入都不会丢失进度。
+                解析已加入异步任务{analyzeJobId ? ` #${analyzeJobId}` : ''}；刷新页面或从左侧「任务」重新进入都不会丢失进度。
               </div>
             ) : null}
 
@@ -1414,7 +1472,7 @@ export default function ClonePage() {
                         <button type="button" className="btn btn-outline btn-sm" onClick={() => void renameDraft(draft)}>
                           改名
                         </button>
-                        <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => void removeDraft(draft)}>
+                        <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setDeleteDraft(draft)}>
                           删除
                         </button>
                       </div>
@@ -1537,6 +1595,29 @@ export default function ClonePage() {
           ))}
         </div>
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(deleteDraft)}
+        title="确认删除"
+        description={deleteDraft ? `将永久删除复刻草稿「${deleteDraft.title}」，此操作不可恢复。` : '此操作不可恢复。'}
+        confirmText="确认删除"
+        danger
+        onCancel={() => setDeleteDraft(null)}
+        onConfirm={() => {
+          if (deleteDraft) void removeDraft(deleteDraft)
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(confirmDraftLoad)}
+        title="载入草稿"
+        description="当前工作台的编辑会被这份草稿覆盖，是否继续？"
+        confirmText="载入草稿"
+        onCancel={() => setConfirmDraftLoad(null)}
+        onConfirm={() => {
+          if (confirmDraftLoad) loadDraft(confirmDraftLoad, true)
+        }}
+      />
     </section>
   )
 }

@@ -38,7 +38,7 @@ func TestExtractDouyinV4Items(t *testing.T) {
 			},
 		},
 	}
-	items := extractItems(platformDouyin, data, "video")
+	items := extractItems(nil, platformDouyin, data, "video")
 	if len(items) != 1 {
 		t.Fatalf("items = %d, want 1", len(items))
 	}
@@ -65,7 +65,7 @@ func TestExtractDouyinV3Items(t *testing.T) {
 			},
 		},
 	}
-	items := extractItems(platformDouyin, data, "video")
+	items := extractItems(nil, platformDouyin, data, "video")
 	if len(items) != 1 {
 		t.Fatalf("items = %d, want 1", len(items))
 	}
@@ -98,7 +98,7 @@ func TestExtractDouyinImageItems(t *testing.T) {
 			},
 		},
 	}
-	items := extractItems(platformDouyin, data, "image")
+	items := extractItems(nil, platformDouyin, data, "image")
 	if len(items) != 1 || items[0].ContentType != "image" {
 		t.Fatalf("items = %#v", items)
 	}
@@ -459,7 +459,7 @@ func TestXiaohongshuRejectsEntriesWithoutMedia(t *testing.T) {
 			},
 		},
 	}
-	items := extractItems(platformXiaohongshu, data, "image")
+	items := extractItems(nil, platformXiaohongshu, data, "image")
 	if len(items) != 1 || items[0].ExternalID != "with-media" {
 		t.Fatalf("items = %#v", items)
 	}
@@ -479,7 +479,7 @@ func TestDouyinRejectsIDOnlyReferences(t *testing.T) {
 			},
 		},
 	}
-	items := extractItems(platformDouyin, data, "video")
+	items := extractItems(nil, platformDouyin, data, "video")
 	if len(items) != 1 || items[0].ExternalID != "real-video" {
 		t.Fatalf("items = %#v", items)
 	}
@@ -501,13 +501,13 @@ func TestMergeItemsPrefersMoreCompleteRecord(t *testing.T) {
 }
 
 func TestHeatKeepsEngagementDifferences(t *testing.T) {
-	low := heatFromMetrics(map[string]int64{"likes": 62, "comments": 480, "saves": 16, "shares": 22})
-	mid := heatFromMetrics(map[string]int64{"likes": 2777, "comments": 2868, "saves": 860, "shares": 959})
-	high := heatFromMetrics(map[string]int64{"likes": 63216, "comments": 1427, "saves": 19137, "shares": 23627})
+	low := heatFromMetrics(map[string]int64{"likes": 62, "comments": 480, "saves": 16, "shares": 22}, nil)
+	mid := heatFromMetrics(map[string]int64{"likes": 2777, "comments": 2868, "saves": 860, "shares": 959}, nil)
+	high := heatFromMetrics(map[string]int64{"likes": 63216, "comments": 1427, "saves": 19137, "shares": 23627}, nil)
 	if !(low < mid && mid < high) || high >= 100 {
 		t.Fatalf("heat collapsed: low=%d mid=%d high=%d", low, mid, high)
 	}
-	if heatFromMetrics(map[string]int64{}) != 0 {
+	if heatFromMetrics(map[string]int64{}, nil) != 0 {
 		t.Fatal("empty metrics must not report heat")
 	}
 }
@@ -518,7 +518,7 @@ func TestItemsFromSeenSortsByEngagement(t *testing.T) {
 		"high": {ExternalID: "high", Metrics: map[string]int64{"likes": 63216}},
 		"mid":  {ExternalID: "mid", Metrics: map[string]int64{"likes": 2777}},
 	}
-	items := itemsFromSeen(seen, 2)
+	items := itemsFromSeen(seen, nil, 2)
 	if len(items) != 2 || items[0].ExternalID != "high" || items[1].ExternalID != "mid" {
 		t.Fatalf("items = %#v", items)
 	}

@@ -1,37 +1,20 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { post } from '../api'
 import { useApp } from '../AppContext'
-import { ProofMarkIcon } from '../icons'
-import { ProofSheet } from '../ProofSheet'
+import { BrandIdentity } from '../Brand'
+import { loginDestination } from '../loginDestination'
 import type { User } from '../types'
 
 type AuthMode = 'login' | 'register'
 
-const AUTH_PROOFS = [
-  {
-    src: '/pod-demos/virtual-try-on-after.jpg',
-    alt: '服装上身生成样张',
-    label: 'AI 穿衣',
-    meta: '双图 / 上身',
-  },
-  {
-    src: '/pod-demos/print-extract-after.jpg',
-    alt: '印花提取样张',
-    label: '印花提取',
-    meta: '白底 / 透明',
-  },
-  {
-    src: '/pod-demos/pose-variation-after.jpg',
-    alt: '人物姿势裂变样张',
-    label: '姿势裂变',
-    meta: '多姿势 / 套图',
-  },
-]
-
 export default function AuthPage({ mode }: { mode: AuthMode }) {
   const { config, login, toast } = useApp()
   const navigate = useNavigate()
+  const { state } = useLocation()
+  const destination = loginDestination(state)
+  const inspiration = new URL(destination.path, window.location.origin).searchParams.get('inspiration')
+  const browsePath = inspiration && /^\d+$/.test(inspiration) ? `/inspiration/${inspiration}` : '/inspiration'
   const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
   const [nickname, setNickname] = useState('')
@@ -54,7 +37,7 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
         const data = await post<{ token: string; user: User }>('/auth/login', { phone: phone.trim(), password })
         login(data.token, data.user)
         toast('登录成功', 'success')
-        navigate('/')
+        navigate(destination.path, { replace: true, state: destination.state })
       } else {
         if (!registration?.enabled) throw new Error('当前暂未开放注册，请联系管理员')
         const data = await post<{ token: string; user: User }>('/auth/register', {
@@ -65,7 +48,7 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
         })
         login(data.token, data.user)
         toast(`注册成功${giftCredits > 0 ? `，已赠送 ${giftCredits} 积分` : ''}`, 'success')
-        navigate('/')
+        navigate(destination.path, { replace: true, state: destination.state })
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : '操作失败，请稍后重试')
@@ -90,13 +73,7 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
       <div className="auth-split">
         <aside className="auth-visual" aria-label="工作台介绍">
           <div className="auth-brand">
-            <span className="brand-mark" aria-hidden="true">
-              <ProofMarkIcon size={17} />
-            </span>
-            <span>
-              <strong>星芒创作</strong>
-              <small>SparkStudio</small>
-            </span>
+            <BrandIdentity />
           </div>
 
           <div className="auth-visual-copy">
@@ -104,8 +81,6 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
             <h1>把参考素材、商品图和视频放进同一套工作流</h1>
             <p>采集爆款、生成商品图、复刻视频，每次产物都自动进入个人资产库。</p>
           </div>
-
-          <ProofSheet items={AUTH_PROOFS} compact label="产物示例" />
 
           {giftCredits > 0 ? (
             <div className="auth-register-note">
@@ -115,18 +90,17 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
         </aside>
 
         <div className="auth-form-pane">
+          <div className="auth-brand auth-brand-mobile"><BrandIdentity /></div>
           <div className="auth-form-top">
             <div className="tabs-bar auth-mode-switch" aria-label="登录与注册切换">
-              <Link className={`tab-btn ${mode === 'login' ? 'active' : ''}`} to="/login">
+              <Link className={`tab-btn ${mode === 'login' ? 'active' : ''}`} to="/login" state={state}>
                 登录
               </Link>
-              <Link className={`tab-btn ${mode === 'register' ? 'active' : ''}`} to="/register">
+              <Link className={`tab-btn ${mode === 'register' ? 'active' : ''}`} to="/register" state={state}>
                 注册
               </Link>
             </div>
-            <button type="button" className="btn btn-outline btn-sm" onClick={() => navigate('/')}>
-              返回工作台
-            </button>
+            <Link className="btn btn-outline btn-sm" to={browsePath}>浏览灵感</Link>
           </div>
 
           <div className="auth-form-heading">
@@ -137,17 +111,19 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
           {error ? <div className="auth-error">{error}</div> : null}
 
           <form onSubmit={submit}>
-            <label className="field">
-              <span className="field-label">手机号</span>
-              <input className="input tabular" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="请输入 11 位手机号" maxLength={11} autoComplete="tel" />
-            </label>
-
-            {mode === 'register' ? (
+            <div className={`auth-contact-row ${mode === 'register' ? 'is-register' : ''}`}>
               <label className="field">
-                <span className="field-label">昵称（选填）</span>
-                <input className="input" value={nickname} onChange={(event) => setNickname(event.target.value)} placeholder="用于工作台显示" autoComplete="nickname" />
+                <span className="field-label">手机号</span>
+                <input className="input tabular" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="11 位手机号" maxLength={11} autoComplete="tel" />
               </label>
-            ) : null}
+
+              {mode === 'register' ? (
+                <label className="field">
+                  <span className="field-label">昵称（选填）</span>
+                  <input className="input" value={nickname} onChange={(event) => setNickname(event.target.value)} placeholder="选填昵称" autoComplete="nickname" />
+                </label>
+              ) : null}
+            </div>
 
             <label className="field">
               <span className="field-label">密码</span>
@@ -174,9 +150,9 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
               </label>
             ) : null}
 
-            {mode === 'register' && !smsRequired ? (
+            {/* {mode === 'register' && !smsRequired ? (
               <div className="auth-form-note">当前未启用短信验证码，填写手机号、昵称和密码即可注册。</div>
-            ) : null}
+            ) : null} */}
 
             <button type="submit" className="btn btn-accent btn-lg auth-submit" disabled={loading}>
               {loading ? '正在处理…' : mode === 'login' ? '登录' : '注册并进入工作台'}
@@ -187,17 +163,17 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
             {mode === 'login' ? (
               <>
                 还没有账号？
-                <Link to="/register">注册</Link>
+                <Link to="/register" state={state}>注册</Link>
               </>
             ) : (
               <>
                 已有账号？
-                <Link to="/login">登录</Link>
+                <Link to="/login" state={state}>登录</Link>
               </>
             )}
           </div>
 
-          <div className="auth-footnote">{mode === 'login' ? contactAdmin : '管理后台账号请使用独立后台地址登录。'}</div>
+          {/* <div className="auth-footnote">{mode === 'login' ? contactAdmin : '管理后台账号请使用独立后台地址登录。'}</div> */}
         </div>
       </div>
     </div>

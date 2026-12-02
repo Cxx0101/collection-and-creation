@@ -1,31 +1,54 @@
-import { useEffect, type ReactNode } from 'react'
-import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
+import { lazy, Suspense, useEffect, type ReactNode } from 'react'
+import { Navigate, Outlet, Route, Routes, useLocation, useOutletContext } from 'react-router-dom'
 import { AppProvider, useApp } from './AppContext'
 import { LoadingScreen, ToastHost } from './components'
 import AppLayout from './layout/AppLayout'
+import GuestLayout from './layout/GuestLayout'
 import AuthPage from './pages/AuthPage'
-import CloneHistoryPage from './pages/CloneHistory'
-import ClonePage from './pages/ClonePage'
-import CollectPage from './pages/CollectPage'
-import CreditsPage from './pages/CreditsPage'
 import HomePage from './pages/HomePage'
-import LibraryPage from './pages/LibraryPage'
-import ProfilePage from './pages/ProfilePage'
-import StudioPage from './pages/StudioPage'
+import { loginDestination } from './loginDestination'
 
-function AuthGuard({ children }: { children: ReactNode }) {
-  const { user, booting } = useApp()
+const CloneHistoryPage = lazy(() => import('./pages/CloneHistory'))
+const ClonePage = lazy(() => import('./pages/ClonePage'))
+const CollectPage = lazy(() => import('./pages/CollectPage'))
+const CreditsPage = lazy(() => import('./pages/CreditsPage'))
+const InspirationPage = lazy(() => import('./pages/InspirationPage').then((module) => ({ default: module.InspirationPage })))
+const InspirationDetailPage = lazy(() => import('./pages/InspirationPage').then((module) => ({ default: module.InspirationDetailPage })))
+const StudioEntry = lazy(() => import('./pages/InspirationPage').then((module) => ({ default: module.StudioEntry })))
+const LibraryPage = lazy(() => import('./pages/LibraryPage'))
+const ProfilePage = lazy(() => import('./pages/ProfilePage'))
+
+function AuthGuard() {
+  const { user } = useApp()
   const location = useLocation()
+  const context = useOutletContext()
 
+  if (!user) {
+    return (
+      <Navigate
+        to="/login"
+        replace
+        state={{ from: location.pathname + location.search + location.hash, returnState: location.state }}
+      />
+    )
+  }
+  return <Outlet context={context} />
+}
+
+function Workspace() {
+  const { user, booting } = useApp()
   if (booting) return <LoadingScreen />
-  if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />
-  return <>{children}</>
+  return user ? <AppLayout /> : <GuestLayout><Outlet /></GuestLayout>
 }
 
 function GuestOnly({ children }: { children: ReactNode }) {
   const { user, booting } = useApp()
+  const location = useLocation()
   if (booting) return <LoadingScreen />
-  if (user) return <Navigate to="/" replace />
+  if (user) {
+    const destination = loginDestination(location.state)
+    return <Navigate to={destination.path} state={destination.state} replace />
+  }
   return <>{children}</>
 }
 
@@ -38,7 +61,7 @@ function NotFound() {
           页面不存在
         </h1>
         <p className="page-sub">你访问的页面可能已移动，返回灵感广场继续创作。</p>
-        <a className="btn btn-primary" href="/" style={{ marginTop: 16 }}>
+          <a className="btn btn-primary" href="/inspiration" style={{ marginTop: 16 }}>
           返回灵感广场
         </a>
       </div>
@@ -47,19 +70,14 @@ function NotFound() {
 }
 
 function AppRoutes() {
-  const { refreshConfig } = useApp()
   const location = useLocation()
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' })
   }, [location.pathname])
 
-  useEffect(() => {
-    void refreshConfig()
-  }, [refreshConfig])
-
   return (
-    <>
+    <Suspense fallback={<LoadingScreen />}>
       <Routes>
         <Route
           path="/login"
@@ -78,26 +96,24 @@ function AppRoutes() {
           }
         />
 
-        <Route
-          element={
-            <AuthGuard>
-              <AppLayout />
-            </AuthGuard>
-          }
-        >
+        <Route element={<Workspace />}>
           <Route index element={<HomePage />} />
-          <Route path="collect" element={<CollectPage />} />
-          <Route path="studio" element={<StudioPage />} />
-          <Route path="clone" element={<ClonePage />} />
-          <Route path="clone/history/:mode?" element={<CloneHistoryPage />} />
-          <Route path="library" element={<LibraryPage />} />
-          <Route path="credits" element={<CreditsPage />} />
-          <Route path="profile" element={<ProfilePage />} />
+          <Route path="inspiration" element={<InspirationPage />} />
+          <Route path="inspiration/:id" element={<InspirationDetailPage />} />
+          <Route element={<AuthGuard />}>
+            <Route path="collect" element={<CollectPage />} />
+            <Route path="studio" element={<StudioEntry />} />
+            <Route path="clone" element={<ClonePage />} />
+            <Route path="clone/history/:mode?" element={<CloneHistoryPage />} />
+            <Route path="library" element={<LibraryPage />} />
+            <Route path="credits" element={<CreditsPage />} />
+            <Route path="profile" element={<ProfilePage />} />
+          </Route>
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
       <ToastHost />
-    </>
+    </Suspense>
   )
 }
 

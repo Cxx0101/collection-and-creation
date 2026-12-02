@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"sparkstudio/backend/internal/egress"
 )
 
 const (
@@ -23,9 +25,10 @@ const (
 )
 
 type Config struct {
-	BaseURL  string
-	APIKey   string
-	ProxyURL string
+	BaseURL     string
+	APIKey      string
+	ProxyURL    string
+	HeatWeights map[string]float64
 }
 
 type Item struct {
@@ -69,9 +72,10 @@ func (e *APIError) Error() string {
 }
 
 type Client struct {
-	baseURL string
-	apiKey  string
-	http    *http.Client
+	baseURL     string
+	apiKey      string
+	http        *http.Client
+	heatWeights map[string]float64
 }
 
 func New(cfg Config) (*Client, error) {
@@ -79,17 +83,16 @@ func New(cfg Config) (*Client, error) {
 	if base == "" {
 		base = "https://api.tikhub.io"
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	if proxyText := strings.TrimSpace(cfg.ProxyURL); proxyText != "" {
-		proxy, err := url.Parse(proxyText)
-		if err != nil {
-			return nil, fmt.Errorf("TikHub 代理地址无效：%w", err)
-		}
-		transport.Proxy = http.ProxyURL(proxy)
+	if err := egress.ValidateBaseURL(base); err != nil {
+		return nil, fmt.Errorf("TikHub 服务地址无效：%w", err)
+	}
+	client, err := egress.ClientWithProxy(45*time.Second, cfg.ProxyURL)
+	if err != nil {
+		return nil, fmt.Errorf("TikHub 代理地址无效：%w", err)
 	}
 	return &Client{
 		baseURL: base, apiKey: strings.TrimSpace(cfg.APIKey),
-		http: &http.Client{Timeout: 45 * time.Second, Transport: transport},
+		http: client, heatWeights: cfg.HeatWeights,
 	}, nil
 }
 
@@ -146,7 +149,7 @@ func (c *Client) Search(ctx context.Context, platform, keyword string, pages, li
 		}
 		if err != nil {
 			if len(seen) > 0 {
-				result.Items = itemsFromSeen(seen, limit)
+				result.Items = itemsFromSeen(seen, c.heatWeights, limit)
 				result.Note = fmt.Sprintf("已采集 %d 条后中断：%v", len(result.Items), err)
 				return result, nil
 			}
@@ -164,7 +167,7 @@ func (c *Client) Search(ctx context.Context, platform, keyword string, pages, li
 			return result, err
 		}
 		result.PagesFetched++
-		candidates := extractItems(platform, payload, contentType)
+		candidates := extractItems(c.heatWeights, platform, payload, contentType)
 		before := len(seen)
 		mergeItems(seen, candidates, days)
 		if len(seen) == before {
@@ -180,7 +183,7 @@ func (c *Client) Search(ctx context.Context, platform, keyword string, pages, li
 			break
 		}
 	}
-	result.Items = itemsFromSeen(seen, limit)
+	result.Items = itemsFromSeen(seen, c.heatWeights, limit)
 	return result, nil
 }
 
@@ -292,7 +295,7 @@ func (c *Client) searchDouyinV2(
 		)
 		if err != nil {
 			if len(seen) > 0 {
-				result.Items = itemsFromSeen(seen, limit)
+				result.Items = itemsFromSeen(seen, c.heatWeights, limit)
 				result.Note = fmt.Sprintf("已采集 %d 条后中断：%v", len(result.Items), err)
 				return result, nil
 			}
@@ -300,7 +303,7 @@ func (c *Client) searchDouyinV2(
 		}
 		result.PagesFetched++
 		before := len(seen)
-		mergeItems(seen, extractItems(platformDouyin, payload, wantedType), days)
+		mergeItems(seen, extractItems(c.heatWeights, platformDouyin, payload, wantedType), days)
 		if len(seen) == before {
 			stagnant++
 		} else {
@@ -325,7 +328,7 @@ func (c *Client) searchDouyinV2(
 		searchID = firstString(nextPage, "search_id")
 		backtrace = firstString(config, "backtrace")
 	}
-	result.Items = itemsFromSeen(seen, limit)
+	result.Items = itemsFromSeen(seen, c.heatWeights, limit)
 	return result, nil
 }
 
@@ -352,7 +355,7 @@ func (c *Client) searchDouyinV5(
 		}
 		result.PagesFetched++
 		before := len(seen)
-		mergeItems(seen, extractItems(platformDouyin, payload, "video"), days)
+		mergeItems(seen, extractItems(c.heatWeights, platformDouyin, payload, "video"), days)
 		if len(seen) == before {
 			stagnant++
 		} else {
@@ -366,7 +369,7 @@ func (c *Client) searchDouyinV5(
 			break
 		}
 	}
-	result.Items = itemsFromSeen(seen, limit)
+	result.Items = itemsFromSeen(seen, c.heatWeights, limit)
 	return result, nil
 }
 
@@ -388,7 +391,7 @@ func (c *Client) searchDouyinV4(
 		}
 		result.PagesFetched++
 		before := len(seen)
-		mergeItems(seen, extractItems(platformDouyin, payload, "video"), days)
+		mergeItems(seen, extractItems(c.heatWeights, platformDouyin, payload, "video"), days)
 		if len(seen) >= limit {
 			break
 		}
@@ -408,7 +411,7 @@ func (c *Client) searchDouyinV4(
 			break
 		}
 	}
-	result.Items = itemsFromSeen(seen, limit)
+	result.Items = itemsFromSeen(seen, c.heatWeights, limit)
 	return result, nil
 }
 
@@ -436,8 +439,8 @@ func (c *Client) searchDouyinV3(
 		return SearchResult{}, err
 	}
 	seen := map[string]Item{}
-	mergeItems(seen, extractItems(platformDouyin, payload, "video"), days)
-	return SearchResult{Items: itemsFromSeen(seen, limit), PagesFetched: 1}, nil
+	mergeItems(seen, extractItems(c.heatWeights, platformDouyin, payload, "video"), days)
+	return SearchResult{Items: itemsFromSeen(seen, c.heatWeights, limit), PagesFetched: 1}, nil
 }
 
 func (c *Client) searchDouyinImages(
@@ -453,11 +456,11 @@ func (c *Client) searchDouyinImages(
 		return SearchResult{}, err
 	}
 	seen := map[string]Item{}
-	mergeItems(seen, extractItems(platformDouyin, payload, "image"), days)
+	mergeItems(seen, extractItems(c.heatWeights, platformDouyin, payload, "image"), days)
 	if len(seen) == 0 {
 		return SearchResult{}, errors.New("抖音图文搜索未返回可用内容")
 	}
-	return SearchResult{Items: itemsFromSeen(seen, limit), PagesFetched: 1}, nil
+	return SearchResult{Items: itemsFromSeen(seen, c.heatWeights, limit), PagesFetched: 1}, nil
 }
 
 func mergeItems(seen map[string]Item, candidates []Item, days int) {
@@ -475,13 +478,13 @@ func mergeItems(seen map[string]Item, candidates []Item, days int) {
 	}
 }
 
-func itemsFromSeen(seen map[string]Item, limit int) []Item {
+func itemsFromSeen(seen map[string]Item, weights map[string]float64, limit int) []Item {
 	items := make([]Item, 0, len(seen))
 	for _, item := range seen {
 		items = append(items, item)
 	}
 	sort.SliceStable(items, func(i, j int) bool {
-		left, right := engagementScore(items[i].Metrics), engagementScore(items[j].Metrics)
+		left, right := engagementScore(items[i].Metrics, weights), engagementScore(items[j].Metrics, weights)
 		if left != right {
 			return left > right
 		}
@@ -696,7 +699,7 @@ func platformMessage(data map[string]interface{}) string {
 	return message
 }
 
-func extractItems(platform string, data map[string]interface{}, wantedType string) []Item {
+func extractItems(weights map[string]float64, platform string, data map[string]interface{}, wantedType string) []Item {
 	found := map[string]Item{}
 	score := map[string]int{}
 	walk(data, func(value map[string]interface{}) {
@@ -711,9 +714,9 @@ func extractItems(platform string, data map[string]interface{}, wantedType strin
 			if !wrapped {
 				candidate = value
 			}
-			item, ok = normalizeDouyin(candidate)
+			item, ok = normalizeDouyin(candidate, weights)
 		case platformXiaohongshu:
-			item, ok = normalizeXiaohongshu(value)
+			item, ok = normalizeXiaohongshu(value, weights)
 		case platformTikTok:
 			candidate, wrapped := value["aweme_info"].(map[string]interface{})
 			if !wrapped {
@@ -725,7 +728,7 @@ func extractItems(platform string, data map[string]interface{}, wantedType strin
 			if !wrapped {
 				candidate = value
 			}
-			item, ok = normalizeTikTok(candidate)
+			item, ok = normalizeTikTok(candidate, weights)
 		}
 		if !ok {
 			return
@@ -747,7 +750,7 @@ func extractItems(platform string, data map[string]interface{}, wantedType strin
 	return items
 }
 
-func normalizeDouyin(value map[string]interface{}) (Item, bool) {
+func normalizeDouyin(value map[string]interface{}, weights map[string]float64) (Item, bool) {
 	id := firstString(value, "aweme_id", "AwemeId", "itemId", "item_id", "group_id")
 	description := firstString(value, "desc", "Desc", "title", "Title", "description")
 	if id == "" || strings.TrimSpace(description) == "" {
@@ -830,11 +833,11 @@ func normalizeDouyin(value map[string]interface{}) (Item, bool) {
 		Author: firstNonEmpty(firstString(author, "nickname", "Nickname", "unique_id", "UniqueId"), firstString(value, "nickname")),
 		URL:    sourceURL, CoverURL: cover, MediaURL: mediaURL,
 		ContentType: contentType, Duration: duration,
-		PublishedAt: publishedAt, Heat: heatFromMetrics(metrics), Metrics: metrics, Raw: value,
+		PublishedAt: publishedAt, Heat: heatFromMetrics(metrics, weights), Metrics: metrics, Raw: value,
 	}, true
 }
 
-func normalizeXiaohongshu(value map[string]interface{}) (Item, bool) {
+func normalizeXiaohongshu(value map[string]interface{}, weights map[string]float64) (Item, bool) {
 	card, _ := value["note_card"].(map[string]interface{})
 	if card == nil {
 		card, _ = value["note"].(map[string]interface{})
@@ -908,7 +911,7 @@ func normalizeXiaohongshu(value map[string]interface{}) (Item, bool) {
 		ExternalID: id, Title: title, Description: description,
 		Author: firstString(user, "nickname", "nick_name"), URL: sourceURL,
 		CoverURL: firstURL(cover), MediaURL: mediaURL, ContentType: contentType,
-		Duration: duration, PublishedAt: published, Heat: heatFromMetrics(metrics),
+		Duration: duration, PublishedAt: published, Heat: heatFromMetrics(metrics, weights),
 		Metrics: metrics, Raw: value,
 	}, true
 }
@@ -944,7 +947,7 @@ func hasInteractionData(values map[string]interface{}, keys ...string) bool {
 	return false
 }
 
-func normalizeTikTok(value map[string]interface{}) (Item, bool) {
+func normalizeTikTok(value map[string]interface{}, weights map[string]float64) (Item, bool) {
 	id := firstString(value, "id", "itemId", "aweme_id")
 	video, _ := value["video"].(map[string]interface{})
 	imagePost, _ := firstAny(value, "imagePost", "image_post_info", "photoModeImageInfo").(map[string]interface{})
@@ -991,7 +994,7 @@ func normalizeTikTok(value map[string]interface{}) (Item, bool) {
 		URL:    sourceURL, CoverURL: cover, MediaURL: mediaURL,
 		ContentType: contentType, Duration: duration,
 		PublishedAt: unixTime(firstAny(value, "createTime", "create_time")),
-		Heat:        heatFromMetrics(metrics), Metrics: metrics, Raw: value,
+		Heat:        heatFromMetrics(metrics, weights), Metrics: metrics, Raw: value,
 	}, true
 }
 
@@ -1107,13 +1110,19 @@ func completeness(item Item) int {
 	return score
 }
 
-func engagementScore(metrics map[string]int64) float64 {
-	return 30000*float64(metrics["likes"]) + 1200*float64(metrics["comments"]) +
-		10000*float64(metrics["saves"]) + 3500*float64(metrics["shares"])
+func engagementScore(metrics map[string]int64, configured map[string]float64) float64 {
+	weights := map[string]float64{"likes": 1, "comments": 2, "saves": 2.5, "shares": 2}
+	for key := range weights {
+		if value, exists := configured[key]; exists && value >= 0 && !math.IsNaN(value) && !math.IsInf(value, 0) {
+			weights[key] = value
+		}
+	}
+	return 30000*weights["likes"]*float64(metrics["likes"]) + 1200*weights["comments"]*float64(metrics["comments"]) +
+		10000*weights["saves"]*float64(metrics["saves"]) + 3500*weights["shares"]*float64(metrics["shares"])
 }
 
-func heatFromMetrics(metrics map[string]int64) int {
-	score := engagementScore(metrics)
+func heatFromMetrics(metrics map[string]int64, configured map[string]float64) int {
+	score := engagementScore(metrics, configured)
 	if score <= 0 {
 		return 0
 	}

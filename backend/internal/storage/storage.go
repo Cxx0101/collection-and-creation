@@ -18,6 +18,8 @@ import (
 	"github.com/tencentyun/cos-go-sdk-v5"
 	"github.com/volcengine/ve-tos-golang-sdk/v2/tos"
 	"github.com/volcengine/ve-tos-golang-sdk/v2/tos/enum"
+
+	"sparkstudio/backend/internal/egress"
 )
 
 type Engine interface {
@@ -91,6 +93,14 @@ func (e *localEngine) Open(_ context.Context, key string) (io.ReadCloser, error)
 	return os.Open(full)
 }
 
+func (e *localEngine) LocalPath(key string) string {
+	full, err := e.path(key)
+	if err != nil {
+		return ""
+	}
+	return full
+}
+
 func (e *localEngine) Delete(_ context.Context, key string) error {
 	full, err := e.path(key)
 	if err != nil {
@@ -153,7 +163,7 @@ func newOSS(cfg Config) (Engine, error) {
 	if !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
 		endpoint = "https://" + endpoint
 	}
-	client, err := oss.New(endpoint, cfg.AccessKey, cfg.SecretKey)
+	client, err := oss.New(endpoint, cfg.AccessKey, cfg.SecretKey, oss.HTTPClient(egress.Client(2*time.Minute)))
 	if err != nil {
 		return nil, fmt.Errorf("初始化 OSS 客户端失败：%w", err)
 	}
@@ -229,7 +239,7 @@ func newTOS(cfg Config) (Engine, error) {
 	if strings.TrimSpace(cfg.Region) != "" {
 		options = append(options, tos.WithRegion(cfg.Region))
 	}
-	client, err := tos.NewClientV2(endpoint, options...)
+	client, err := tos.NewClientV2(endpoint, append(options, tos.WithHTTPTransport(egress.RoundTripper()))...)
 	if err != nil {
 		return nil, fmt.Errorf("初始化 TOS 客户端失败：%w", err)
 	}
@@ -312,8 +322,10 @@ func newCOS(cfg Config) (Engine, error) {
 		return nil, fmt.Errorf("COS Endpoint 无效：%w", err)
 	}
 	client := cos.NewClient(&cos.BaseURL{BucketURL: bucketURL}, &http.Client{
-		Transport: &cos.AuthorizationTransport{SecretID: cfg.AccessKey, SecretKey: cfg.SecretKey},
-		Timeout:   2 * time.Minute,
+		Transport: &cos.AuthorizationTransport{
+			SecretID: cfg.AccessKey, SecretKey: cfg.SecretKey, Transport: egress.RoundTripper(),
+		},
+		Timeout: 2 * time.Minute,
 	})
 	return &cosEngine{client: client, secretID: cfg.AccessKey, secretKey: cfg.SecretKey}, nil
 }

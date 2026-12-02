@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -34,13 +35,7 @@ func (s *Server) studioWorkerLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !studioScanning.CompareAndSwap(false, true) {
-				continue
-			}
-			go func() {
-				defer studioScanning.Store(false)
-				s.claimStudioJobs(ctx)
-			}()
+			s.claimStudioJobs(ctx)
 		}
 	}
 }
@@ -48,24 +43,28 @@ func (s *Server) studioWorkerLoop(ctx context.Context) {
 func (s *Server) claimStudioJobs(ctx context.Context) {
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case studioSlots <- struct{}{}:
 		default:
 			return
 		}
 		var job models.StudioJob
-		err := s.DB.Where("status = ?", "queued").Order("id asc").Limit(1).Find(&job).Error
+		err := s.DB.WithContext(ctx).Where("status = ?", "queued").Order("id asc").Limit(1).Find(&job).Error
 		if err != nil || job.ID == 0 {
 			<-studioSlots
 			return
 		}
-		res := s.DB.Model(&models.StudioJob{}).
+		res := s.DB.WithContext(ctx).Model(&models.StudioJob{}).
 			Where("id = ? AND status = ?", job.ID, "queued").
 			Updates(map[string]interface{}{"status": "running", "started_at": time.Now(), "error_message": ""})
 		if res.Error != nil || res.RowsAffected == 0 {
 			<-studioSlots
 			continue
 		}
+		s.workers.Add(1)
 		go func(jobID uint) {
+			defer s.workers.Done()
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					s.failStudioJob(jobID, fmt.Sprintf("生成任务异常终止：%v", recovered))
@@ -237,6 +236,9 @@ func (s *Server) jobProvider(job models.StudioJob) (ai.Provider, models.Provider
 		if !modelListContains(config.Models, job.ModelID) {
 			return ai.Provider{}, models.ProviderModel{}, errors.New("自有模型列表中已无当前模型")
 		}
+		if err := validateProviderBaseURL(config.BaseURL); err != nil {
+			return ai.Provider{}, models.ProviderModel{}, errors.New("自有模型 Base URL 不可用：" + err.Error())
+		}
 		return ai.Provider{
 				Protocol: config.Provider, BaseURL: config.BaseURL,
 				APIKey: decryptSecret(config.APIKey), SecretKey: decryptSecret(config.SecretKey),
@@ -256,6 +258,12 @@ func (s *Server) jobProvider(job models.StudioJob) (ai.Provider, models.Provider
 	}
 	if !provider.Enabled {
 		return ai.Provider{}, models.ProviderModel{}, errors.New("平台模型供应商已停用")
+	}
+	if !model.Enabled {
+		return ai.Provider{}, models.ProviderModel{}, errors.New("平台模型已停用")
+	}
+	if err := validateProviderBaseURL(provider.BaseURL); err != nil {
+		return ai.Provider{}, models.ProviderModel{}, errors.New("模型供应商 Base URL 不可用：" + err.Error())
 	}
 	return ai.Provider{
 		Protocol: provider.Provider, BaseURL: provider.BaseURL,
@@ -363,11 +371,16 @@ type referenceVideoProbe struct {
 func (s *Server) normalizeArkVideoReference(
 	ctx context.Context, job models.StudioJob, asset models.Asset, sourceURL string,
 ) (string, error) {
+	localSource, cleanup, err := s.referenceVideoLocalSource(ctx, asset, sourceURL)
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
 	probeCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	command := exec.CommandContext(
 		probeCtx, "ffprobe", "-v", "error", "-select_streams", "v:0",
-		"-show_entries", "stream=width,height", "-of", "json", sourceURL,
+		"-show_entries", "stream=width,height", "-of", "json", localSource,
 	)
 	output, err := command.Output()
 	if err != nil {
@@ -407,7 +420,7 @@ func (s *Server) normalizeArkVideoReference(
 	encodeCtx, encodeCancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer encodeCancel()
 	args := []string{
-		"-y", "-hide_banner", "-loglevel", "error", "-i", sourceURL,
+		"-y", "-hide_banner", "-loglevel", "error", "-i", localSource,
 		"-vf", fmt.Sprintf("scale=%d:%d:flags=lanczos,fps=30", targetWidth, targetHeight),
 		"-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
 		"-pix_fmt", "yuv420p", "-movflags", "+faststart", tempPath,
@@ -435,6 +448,65 @@ func (s *Server) normalizeArkVideoReference(
 		return "", fmt.Errorf("参考视频「%s」适配结果转存失败", asset.Name)
 	}
 	return s.objectURL(key), nil
+}
+
+func (s *Server) referenceVideoLocalSource(ctx context.Context, asset models.Asset, sourceURL string) (string, func(), error) {
+	noop := func() {}
+	if key := sanitizeObjectKey(asset.ObjectKey); key != "" {
+		engine, err := s.storageEngine()
+		if err == nil {
+			if localPath, ok := engine.(interface{ LocalPath(string) string }); ok {
+				if path := localPath.LocalPath(key); path != "" {
+					if _, statErr := os.Stat(path); statErr == nil {
+						return path, noop, nil
+					}
+				}
+			}
+		}
+		reader, err := s.openObject(ctx, key)
+		if err != nil {
+			return "", noop, fmt.Errorf("参考视频「%s」读取失败", asset.Name)
+		}
+		path, cleanup, err := writeReferenceTemp(reader)
+		_ = reader.Close()
+		if err != nil {
+			return "", noop, fmt.Errorf("参考视频「%s」暂存失败：%w", asset.Name, err)
+		}
+		return path, cleanup, nil
+	}
+	data, _, err := ai.Download(ctx, sourceURL)
+	if err != nil {
+		return "", noop, fmt.Errorf("参考视频「%s」下载失败：%w", asset.Name, err)
+	}
+	path, cleanup, err := writeReferenceTemp(bytes.NewReader(data))
+	if err != nil {
+		return "", noop, fmt.Errorf("参考视频「%s」暂存失败：%w", asset.Name, err)
+	}
+	return path, cleanup, nil
+}
+
+func writeReferenceTemp(reader io.Reader) (string, func(), error) {
+	file, err := os.CreateTemp("", "sparkstudio-refsrc-*.mp4")
+	if err != nil {
+		return "", func() {}, errors.New("无法创建参考视频临时文件")
+	}
+	path := file.Name()
+	cleanup := func() {
+		_ = file.Close()
+		_ = os.Remove(path)
+	}
+	temp, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+	if err != nil {
+		cleanup()
+		return "", func() {}, errors.New("无法写入参考视频临时文件")
+	}
+	written, err := io.Copy(temp, io.LimitReader(reader, 200<<20+1))
+	closeErr := temp.Close()
+	if err != nil || closeErr != nil || written == 0 || written > 200<<20 {
+		cleanup()
+		return "", func() {}, errors.New("参考视频为空或超过 200 MB")
+	}
+	return path, cleanup, nil
 }
 
 func arkReferenceSize(width, height int) (int, int) {
@@ -466,6 +538,19 @@ func (s *Server) generateImageAssets(
 		count = 20
 	}
 	size := firstText(params["ratio"], "1:1")
+	var mask []byte
+	if job.Tool == "image_inpaint" || job.Tool == "image_erase" {
+		var err error
+		mask, err = studioMaskReference(ctx, s.openObject, params)
+		if err != nil {
+			return nil, err
+		}
+		if !ai.ProtocolSupportsMask(provider.Protocol) {
+			return nil, errors.New("当前模型接口不支持遮罩局部编辑，请改用 OpenAI 图片编辑协议的模型")
+		}
+		count = 1
+		size = studioMaskOutputSize(numberAsInt(params["sourceWidth"]), numberAsInt(params["sourceHeight"]))
+	}
 	assets := make([]models.Asset, 0, count)
 	for index := 0; index < count; index++ {
 		if err := s.ensureJobRunning(job.ID); err != nil {
@@ -473,7 +558,7 @@ func (s *Server) generateImageAssets(
 		}
 		requestPrompt := composeImagePrompt(job.Tool, prompt, params, index, len(references))
 		result, err := ai.GenerateImage(ctx, provider, ai.ImageRequest{
-			Prompt: requestPrompt, Size: size, References: references,
+			Prompt: requestPrompt, Size: size, References: references, Mask: mask,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("第 %d/%d 张生成失败：%w", index+1, count, err)
@@ -490,6 +575,24 @@ func (s *Server) generateImageAssets(
 			ObjectKey: key, MimeType: result.MIME, Seed: index % 6,
 		})
 	}
+	if len(mask) > 0 {
+		for index := range assets {
+			fitted, mimeType, ext, err := s.fitStudioMaskResult(ctx, assets[index].ObjectKey, numberAsInt(params["sourceWidth"]), numberAsInt(params["sourceHeight"]))
+			if err != nil {
+				return nil, err
+			}
+			key := newObjectKey(fmt.Sprintf("generated/%d/%d", job.OwnerUserID, job.ID), ext)
+			if err := s.putObject(ctx, key, bytes.NewReader(fitted), int64(len(fitted)), mimeType); err != nil {
+				return nil, fmt.Errorf("局部处理结果转存失败：%w", err)
+			}
+			_ = s.deleteObject(context.Background(), assets[index].ObjectKey)
+			assets[index].ObjectKey = key
+			assets[index].URL = s.objectURL(key)
+			assets[index].MimeType = mimeType
+			assets[index].Size = humanSize(int64(len(fitted)))
+			assets[index].Name = strings.TrimSuffix(assets[index].Name, filepath.Ext(assets[index].Name)) + ext
+		}
+	}
 	return assets, nil
 }
 
@@ -504,7 +607,7 @@ func (s *Server) generateVideoAssets(
 	task, err := ai.SubmitVideo(ctx, provider, ai.VideoRequest{
 		Prompt: prompt, Duration: duration, Ratio: firstText(params["ratio"], "9:16"),
 		Resolution: firstText(params["resolution"], "720p"), Audio: boolAsBool(params["audio"]),
-		References: references,
+		References: references, InlineImageReferences: numberAsInt(params["workflowRunId"]) > 0,
 	})
 	if err != nil {
 		return nil, err
@@ -627,17 +730,20 @@ func (s *Server) finishStudioSuccess(jobID uint, assets []models.Asset, resultPa
 	})
 }
 
-func (s *Server) failStudioJob(jobID uint, message string) {
+func (s *Server) failStudioJob(jobID uint, message string) error {
 	message = truncateRunes(strings.TrimSpace(message), 900)
-	_ = s.DB.Transaction(func(tx *gorm.DB) error {
+	return s.DB.Transaction(func(tx *gorm.DB) error {
 		var job models.StudioJob
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&job, jobID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		if job.Status != "running" && job.Status != "queued" {
 			return nil
 		}
-		if job.CreditsSettled || job.Status == "cancelled" {
-			return nil
-		}
-		if job.CreditsCharged > 0 {
+		if job.CreditsCharged > 0 && !job.CreditsSettled {
 			if err := s.refundReserved(tx, job.OwnerUserID, job.CreditsCharged, jobBizType(job.Tool), fmt.Sprint(job.ID), "生成失败，全额退回预冻结积分"); err != nil {
 				return err
 			}

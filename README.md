@@ -79,7 +79,7 @@ cd frontend/apps/admin; npm run build
 cd backend; go test ./...
 ```
 
-生产部署、Nginx 反代、Go 进程守护与宝塔环境变量配置见 [05-Go后端技术选型与宝塔部署方案](docs/05-Go后端技术选型与宝塔部署方案.md)。上线前必须配置 `JWT_SECRET`、`DATA_ENCRYPTION_KEY`、`DB_DSN`、`PUBLIC_BASE_URL`，并在后台配置真实的支付、TikHub 与对象存储凭据。
+发布步骤、Nginx 与 systemd 配置、真实渠道验收和回滚流程见 [08-生产发布与验收](docs/08-生产发布与验收.md)。宝塔的部署背景见 [05-Go后端技术选型与宝塔部署方案](docs/05-Go后端技术选型与宝塔部署方案.md)。
 
 ### 合众纵横（Fyepay）聚合支付
 

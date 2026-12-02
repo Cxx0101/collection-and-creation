@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>局部重绘 · 灯罩换色</title>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+  <style>
+    html, body { width: 100%; height: 100%; margin: 0; background: #e7ddd2; }
+    #inpaint-recolor { position: relative; width: 100%; height: 100%; overflow: hidden; background: #e7ddd2; }
+    .shot { position: absolute; inset: 0; }
+    .shot img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    #after-art { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .ink { fill: none; stroke: rgba(231, 85, 147, .48); stroke-linecap: round; stroke-linejoin: round; }
+    .brush-cursor {
+      position: absolute;
+      z-index: 5;
+      left: 0;
+      top: 0;
+      box-sizing: border-box;
+      width: 58px;
+      height: 58px;
+      border: 2px solid rgba(255, 255, 255, .95);
+      border-radius: 50%;
+      box-shadow: 0 0 0 1px rgba(173, 63, 107, .8), 0 3px 8px rgba(31, 20, 16, .28);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <main id="inpaint-recolor" data-composition-id="inpaint-recolor" data-start="0" data-duration="5" data-width="960" data-height="720">
+    <div class="clip shot before" id="before" data-start="0" data-duration="5" data-track-index="0">
+      <img src="assets/lamp-before.webp" alt="鼠尾草绿灯罩的陶瓷台灯">
+    </div>
+    <svg class="clip" id="after-art" data-start=".22" data-duration="4.78" data-track-index="1" data-layout-ignore viewBox="0 0 960 720" preserveAspectRatio="none" role="img" aria-label="灯罩被局部重绘为赤陶红色">
+      <defs>
+        <clipPath id="shade-shape">
+          <path d="M332 334C332 253 397 187 478 187C557 187 623 253 623 334Q478 323 332 334Z"/>
+        </clipPath>
+        <path id="brush-route" d="M347 330C390 320 446 325 498 329C550 333 600 329 623 318C601 298 552 300 502 302C452 304 393 300 354 291C391 271 447 277 500 279C553 281 600 276 624 264C601 247 552 250 502 252C452 254 394 249 355 241C391 225 444 229 497 230C548 231 591 226 614 216C592 203 553 199 510 198C466 197 411 201 383 208"/>
+        <mask id="reveal-brush" maskUnits="userSpaceOnUse" x="0" y="0" width="960" height="720">
+          <rect width="960" height="720" fill="black"/>
+          <g clip-path="url(#shade-shape)" fill="none" stroke="white" stroke-width="58" stroke-linecap="round" stroke-linejoin="round">
+            <use class="reveal-path" href="#brush-route"/>
+          </g>
+        </mask>
+        <clipPath id="sweep-clip">
+          <rect id="sweep-rect" x="300" y="150" width="0" height="220"/>
+        </clipPath>
+        <linearGradient id="glint-fill" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="white" stop-opacity="0"/>
+          <stop offset=".5" stop-color="white" stop-opacity=".5"/>
+          <stop offset="1" stop-color="white" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <image href="assets/lamp-after.webp" x="0" y="0" width="960" height="720" preserveAspectRatio="xMidYMid slice" mask="url(#reveal-brush)" clip-path="url(#sweep-clip)"/>
+    </svg>
+    <svg class="clip" id="paint-ink" data-start=".18" data-duration="2.32" data-track-index="2" data-layout-ignore viewBox="0 0 960 720" preserveAspectRatio="none" aria-hidden="true">
+      <use class="ink" href="#brush-route" clip-path="url(#shade-shape)" stroke-width="58"/>
+    </svg>
+    <div class="clip" id="cursor" data-start=".16" data-duration="1.6" data-track-index="3" data-layout-ignore>
+      <span class="brush-cursor"></span>
+    </div>
+    <svg class="clip" id="glint" data-start="1.95" data-duration="1" data-track-index="4" data-layout-ignore viewBox="0 0 960 720" preserveAspectRatio="none" aria-hidden="true">
+      <g clip-path="url(#shade-shape)">
+        <rect class="glint-bar" x="-75" y="150" width="150" height="220" fill="url(#glint-fill)"/>
+      </g>
+    </svg>
+  </main>
+
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    const cursor = document.querySelector('.brush-cursor');
+    const route = document.querySelector('#brush-route');
+    const ink = document.querySelector('.ink');
+    const reveal = document.querySelector('.reveal-path');
+    const length = route.getTotalLength();
+    const brushStart = .22;
+    const brushDuration = 1.38;
+    const segments = 64;
+    const step = brushDuration / segments;
+    const radius = 29;
+    for (const stroke of [ink, reveal]) {
+      stroke.style.strokeDasharray = `${length} ${length}`;
+      stroke.style.strokeDashoffset = length;
+      tl.to(stroke, { strokeDashoffset: 0, duration: brushDuration, ease: 'none' }, brushStart);
+    }
+    const origin = route.getPointAtLength(0);
+    gsap.set(cursor, { x: origin.x - radius, y: origin.y - radius });
+    tl.fromTo('#cursor', { opacity: 0 }, { opacity: 1, duration: .1, ease: 'sine.out' }, .16);
+    for (let index = 0; index < segments; index += 1) {
+      const point = route.getPointAtLength(length * (index + 1) / segments);
+      tl.to(cursor, {
+        x: point.x - radius,
+        y: point.y - radius,
+        duration: step,
+        ease: 'none',
+      }, brushStart + index * step);
+    }
+    tl.to('#cursor', { opacity: 0, duration: .12, ease: 'sine.out' }, brushStart + brushDuration);
+
+    tl.to('#paint-ink', { opacity: 0, duration: .36, ease: 'sine.inOut' }, 1.7);
+    const glintStart = 1.95;
+    const glintDuration = .85;
+    const glintBar = document.querySelector('.glint-bar');
+    gsap.set(glintBar, { x: 300, opacity: 0 });
+    tl.to(glintBar, { opacity: 1, duration: .12, ease: 'sine.out' }, glintStart);
+    tl.to(glintBar, { x: 660, duration: glintDuration, ease: 'sine.inOut' }, glintStart);
+    tl.to('#sweep-rect', { attr: { width: 360 }, duration: glintDuration, ease: 'sine.inOut' }, glintStart);
+    tl.to(glintBar, { opacity: 0, duration: .15, ease: 'sine.in' }, glintStart + glintDuration - .15);
+    tl.to('#after-art', { opacity: 0, duration: .48, ease: 'sine.inOut' }, 4.32);
+
+    window.__timelines = window.__timelines || {};
+    window.__timelines['inpaint-recolor'] = tl;
+  </script>
+</body>
+</html>

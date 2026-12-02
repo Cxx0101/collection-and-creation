@@ -2,6 +2,7 @@ export type User = {
   id: number
   phone: string
   nickname: string
+  avatarUrl?: string
   role: 'admin' | 'user'
   status: string
   credits: number
@@ -14,10 +15,10 @@ export type User = {
 
 export type PublicConfig = {
   registration: { enabled: boolean; smsRequired: boolean; giftCredits: number; contactAdmin: string }
-  site: { name: string }
+  site: { name: string; logoUrl?: string; faviconUrl?: string }
   packages: CreditPackage[]
   models: ModelOption[]
-  collection: { creditsPerPage: number; enabled: boolean }
+  collection: { creditsPerPage: number; enabled: boolean; platformPricing?: Record<string, number> }
   payments: {
     alipayEnabled: boolean
     wechatEnabled: boolean
@@ -133,9 +134,59 @@ export type Workflow = {
   name: string
   schedule: string
   enabled: boolean
-  nodes: string
+  configured: boolean
+  config?: WorkflowConfig
+  scheduleConfig?: WorkflowSchedule
+  nextRunAt?: string
   estimatedCredits: number
-  lastRun: string
+  latestRun?: WorkflowRun
+}
+
+export type WorkflowConfig = {
+  collection?: {
+    platform: string
+    keyword: string
+    pages: number
+    limit: number
+    contentType: string
+    days: number
+  }
+  generation?: WorkflowGeneration
+}
+
+export type WorkflowSchedule = { time?: string; weekday?: number; dateTime?: string; intervalMinutes?: number }
+export type WorkflowTool = 'image' | 'video' | 'product' | 'article' | 'image_variation' | 'scene_variation' | 'pose_variation'
+  | 'print_extract' | 'virtual_try_on' | 'apparel_set' | 'product_retouch' | 'clone_photo' | 'clone_video'
+export type WorkflowGeneration = {
+  tool?: WorkflowTool
+  modelId: string
+  prompt: string
+  count: number
+  duration?: number
+  referenceIds?: number[]
+  ratio?: string
+  resolution?: string
+  printBackground?: string
+  sourceUrl?: string
+  productId?: number
+  targetPlatform?: string
+}
+
+export type WorkflowRun = {
+  id: number
+  workflowId: number
+  trigger: 'manual' | 'schedule'
+  status: 'queued' | 'running' | 'succeeded' | 'failed'
+  stage: 'collect' | 'analyze' | 'generate'
+  tool?: WorkflowTool
+  studioJobId?: number
+  createdAt: string
+  completedAt?: string
+  collectionId?: number
+  collectionCount: number
+  assetCount: number
+  creditsUsed: number
+  errorMessage?: string
 }
 
 export type CloneDraft = {
@@ -212,6 +263,7 @@ export type StudioJob = {
   toolName: string
   modelSource: string
   modelId: string
+  userProviderId?: number
   modelLabel: string
   prompt: string
   params: string
@@ -235,3 +287,11 @@ export type StudioTool = {
 }
 
 export type UploadSlot = { id: string; name: string; seed: number; url?: string; kind?: string }
+
+export type StudioRouteState = {
+  tool?: string
+  prompt?: string
+  references?: Asset[]
+  videoMode?: 'omni_reference' | 'first_last_frame'
+  modelValue?: string
+}

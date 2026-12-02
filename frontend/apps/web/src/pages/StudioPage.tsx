@@ -17,15 +17,18 @@ import { COMPARISON_TOOLS, DEFAULT_PROMPTS, STUDIO_TOOLS } from '../data'
 import { ArrowRightIcon, CheckIcon, CloseIcon, CollapseIcon, EyeIcon, LockIcon, PlusIcon, SparkIcon } from '../icons'
 import { Select } from '../Select'
 import { buildComparisonArtSvg, COMPARISON_DEMOS } from '../studioComparison'
-import type { Asset, ModelCatalog, ModelOption, Product, Skill, StudioJob, UploadSlot } from '../types'
+import type { Asset, ModelCatalog, ModelOption, Product, Skill, StudioJob, StudioRouteState, UploadSlot } from '../types'
+import lampResult from '../../media/inpaint-recolor/assets/lamp-after.webp'
+import cabinetResult from '../../media/object-removal/assets/cabinet-after.webp'
 
 const RATIOS = ['smart', '1:1', '3:4', '16:9', '4:3', '9:16', '2:3', '3:2', '21:9'] as const
 const VIDEO_RATIOS = ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'] as const
 const VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'] as const
 const IMAGE_RES_EDGES: Record<string, number> = { '1K': 1024, '1.5K': 1536, '2K': 2048, '4K': 4096 }
 const SHOW_SKILLS = false
-const LOCAL_ERASE_DEMO_GIF = '/gifs/local-erase-demo.gif'
-const LOCAL_INPAINT_DEMO_GIF = '/gifs/local-inpaint-demo.gif'
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const LOCAL_ERASE_DEMO_GIF = '/gifs/local-erase-demo.gif?v=glint-sweep-3'
+const LOCAL_INPAINT_DEMO_GIF = '/gifs/local-inpaint-demo.gif?v=glint-sweep-3'
 
 type StudioRouteContext = {
   openTasks: () => void
@@ -274,6 +277,31 @@ function outputCost(model: ModelOption | undefined, tool: string, count: number,
   return (model.credits || 0) * count
 }
 
+function LocalEditDemo({ erase }: { erase: boolean }) {
+  const preview = erase ? cabinetResult : lampResult
+  return (
+    <figure className="local-edit-demo">
+      <div className="local-edit-demo-media">
+        <picture>
+          <source media="(prefers-reduced-motion: reduce)" srcSet={preview} />
+          <img
+            src={erase ? LOCAL_ERASE_DEMO_GIF : LOCAL_INPAINT_DEMO_GIF}
+            width={720}
+            height={540}
+            alt={erase ? '胡桃木边柜上移除铜环摆件后的效果' : '陶瓷台灯的灯罩由鼠尾草绿改为赤陶红后的效果'}
+            decoding="async"
+            draggable={false}
+          />
+        </picture>
+      </div>
+      <figcaption className="local-edit-demo-caption">
+        <strong>{erase ? '移除边柜上的铜环摆件' : '给陶瓷台灯换个颜色'}</strong>
+        <p>{erase ? '涂抹铜环，补全遮挡处的墙面和台面。' : '只改变灯罩颜色，保留陶瓷灯座和原有光影。'}</p>
+      </figcaption>
+    </figure>
+  )
+}
+
 function ComparisonCard({
   tool,
   index,
@@ -287,37 +315,13 @@ function ComparisonCard({
 }) {
   const demo = COMPARISON_DEMOS[tool]
   if (!demo) return null
-  if (tool === 'image_erase' || tool === 'image_inpaint') {
-    const isErase = tool === 'image_erase'
-    return (
-      <section
-        className="ba-showcase-card ba-erase-gif-card"
-        aria-label={isErase ? '涂抹局部消除动画演示' : '涂抹局部重绘动画演示'}
-      >
-        <div className="ba-erase-gif-frame">
-          <img
-            src={isErase ? LOCAL_ERASE_DEMO_GIF : LOCAL_INPAINT_DEMO_GIF}
-            alt={isErase ? '涂抹杂物后自动消除并补全背景的动画演示' : '涂抹局部区域后自动替换新内容的动画演示'}
-            draggable={false}
-          />
-          <span className="ba-gif-badge">{isErase ? '局部消除动画' : '局部重绘动画'}</span>
-        </div>
-        <div className="ba-footer">
-          <div className="ba-slide-caption">
-            {isErase ? '示例 · 涂抹需要移除的物体，AI 自动补全背景与光影' : '示例 · 涂抹需要替换的区域，AI 按描述生成新的局部内容'}
-          </div>
-        </div>
-      </section>
-    )
-  }
   const slideIndex = index % demo.slides.length
   const slide = demo.slides[slideIndex]
   const staticImages = demo.images
   const beforeArt = staticImages ? { html: '', style: {}, tag: null, extraClass: undefined } : buildComparisonArtSvg(tool, slideIndex, 'before')
   const afterArt = staticImages ? { html: '', style: {}, tag: null, extraClass: undefined } : buildComparisonArtSvg(tool, slideIndex, 'after')
-  const tall = !['image_inpaint', 'image_erase'].includes(tool)
   return (
-    <section className={`ba-showcase-card${tall ? ' ba-showcase-tall' : ''}`} aria-label={`${STUDIO_TOOLS.find((item) => item.id === tool)?.name}创作前后对比`}>
+    <section className="ba-showcase-card ba-showcase-tall" aria-label={`${STUDIO_TOOLS.find((item) => item.id === tool)?.name}创作前后对比`}>
       <div className={`ba-compare-grid${demo.layout === 'balanced' ? ' balanced' : ''}`}>
         <div className="ba-col before">
           <span className="ba-pill">{demo.beforeLabel}</span>
@@ -386,11 +390,21 @@ type BrushStroke = {
 const BRUSH_COLOR = '#B0175A'
 const DEFAULT_BRUSH_SIZE = 28
 
-function InpaintCanvas({ erase, src }: { erase: boolean; src?: string }) {
+const MASK_UNSUPPORTED_PROVIDERS = ['ark', 'volcengine', 'volc', 'doubao', 'seedream', 'google', 'gemini']
+
+function supportsMaskEditing(provider: string) {
+  return !MASK_UNSUPPORTED_PROVIDERS.includes((provider || '').trim().toLowerCase())
+}
+
+function InpaintCanvas({ erase, src, initialMask, onDirty, onComplete }: { erase: boolean; src?: string; initialMask?: string; onDirty: () => void; onComplete: (mask: string | null) => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const drawingRef = useRef(false)
+  const dirtyRef = useRef(false)
   const activeStrokeRef = useRef<BrushStroke | null>(null)
   const [aspect, setAspect] = useState(4 / 3)
+  const [natural, setNatural] = useState<{ width: number; height: number } | null>(null)
+  const [maskTooLarge, setMaskTooLarge] = useState(false)
+  const [exportError, setExportError] = useState('')
   const [strokes, setStrokes] = useState<BrushStroke[]>([])
   const [redoStrokes, setRedoStrokes] = useState<BrushStroke[]>([])
   const [brushSize, setBrushSize] = useState(DEFAULT_BRUSH_SIZE)
@@ -398,6 +412,39 @@ function InpaintCanvas({ erase, src }: { erase: boolean; src?: string }) {
   const [cursor, setCursor] = useState({ x: 0, y: 0, visible: false })
   const stageAreaRef = useRef<HTMLDivElement>(null)
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 })
+
+  const canvasWidth = natural ? natural.width : 1000
+  const canvasHeight = natural ? natural.height : Math.max(200, Math.round(1000 / aspect))
+
+  const exportMask = () => {
+    const canvas = canvasRef.current
+    if (!canvas) return null
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    for (let offset = 3; offset < data.length; offset += 4) {
+      if (data[offset] > 0) return canvas.toDataURL('image/png')
+    }
+    return null
+  }
+
+  const finish = () => {
+    if (!natural || maskTooLarge) return
+    if (!dirtyRef.current && !strokes.length && !activeStrokeRef.current) {
+      onComplete(null)
+      return
+    }
+    const mask = exportMask()
+    if (!mask) {
+      setExportError('画布上还没有有效涂抹，请先标记需要处理的区域。')
+      return
+    }
+    if (mask.length > 5_600_000) {
+      setExportError('涂抹遮罩超过 4 MB，请缩小笔迹覆盖范围后重试。')
+      return
+    }
+    onComplete(mask)
+  }
 
   const brushWidth = (canvas: HTMLCanvasElement) => {
     const rect = canvas.getBoundingClientRect()
@@ -453,12 +500,35 @@ function InpaintCanvas({ erase, src }: { erase: boolean; src?: string }) {
   useEffect(() => {
     activeStrokeRef.current = null
     drawingRef.current = false
+    dirtyRef.current = false
     setStrokes([])
     setRedoStrokes([])
+    setNatural(null)
+    setMaskTooLarge(false)
+    setExportError('')
     const canvas = canvasRef.current
     if (!canvas) return
     canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height)
-  }, [src, aspect])
+  }, [src])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !natural || !initialMask) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const image = new Image()
+    image.onload = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+    }
+    image.src = initialMask
+  }, [natural, initialMask])
+
+  useEffect(() => {
+    const handler = () => finish()
+    window.addEventListener('studio-inpaint-finish', handler)
+    return () => window.removeEventListener('studio-inpaint-finish', handler)
+  })
 
   useLayoutEffect(() => {
     const area = stageAreaRef.current
@@ -508,6 +578,8 @@ function InpaintCanvas({ erase, src }: { erase: boolean; src?: string }) {
   const clearMask = () => {
     activeStrokeRef.current = null
     drawingRef.current = false
+    dirtyRef.current = true
+    onDirty()
     setStrokes([])
     setRedoStrokes([])
     redraw([])
@@ -545,6 +617,9 @@ function InpaintCanvas({ erase, src }: { erase: boolean; src?: string }) {
     if (!ctx) return
     drawingRef.current = true
     event.currentTarget.setPointerCapture(event.pointerId)
+    dirtyRef.current = true
+    onDirty()
+    setExportError('')
     const stroke: BrushStroke = {
       points: [pointFromClient(event.clientX, event.clientY)],
       size: brushWidth(canvas),
@@ -649,7 +724,14 @@ function InpaintCanvas({ erase, src }: { erase: boolean; src?: string }) {
               draggable={false}
               onLoad={(event) => {
                 const img = event.currentTarget
-                if (img.naturalWidth && img.naturalHeight) setAspect(img.naturalWidth / img.naturalHeight)
+                if (img.naturalWidth && img.naturalHeight) {
+                  setAspect(img.naturalWidth / img.naturalHeight)
+                  const tooLarge =
+                    img.naturalWidth > 8192 || img.naturalHeight > 8192 ||
+                    img.naturalWidth * img.naturalHeight > 32_000_000
+                  setMaskTooLarge(tooLarge)
+                  setNatural(tooLarge ? null : { width: img.naturalWidth, height: img.naturalHeight })
+                }
               }}
             />
           ) : (
@@ -657,8 +739,8 @@ function InpaintCanvas({ erase, src }: { erase: boolean; src?: string }) {
           )}
           <canvas
             ref={canvasRef}
-            width={1000}
-            height={Math.max(200, Math.round(1000 / aspect))}
+            width={canvasWidth}
+            height={canvasHeight}
             className="inpaint-stage-canvas"
             aria-label={erase ? '局部消除涂抹画布' : '局部重绘涂抹画布'}
             onPointerDown={(event) => {
@@ -691,8 +773,16 @@ function InpaintCanvas({ erase, src }: { erase: boolean; src?: string }) {
         </div>
       </div>
       <span className="help-text">
-        涂抹需要{erase ? '智能消除' : '局部重绘'}的区域 · 支持撤销 / 重做（Ctrl+Z、Ctrl+Shift+Z），遮罩会随任务一并提交。
+        涂抹需要{erase ? '消除' : '重绘'}的区域。可用 Ctrl+Z 撤销，Ctrl+Shift+Z 重做。
       </span>
+      {maskTooLarge ? (
+        <span className="help-text" style={{ color: 'var(--danger, #B0175A)' }}>
+          原图超过 8192 边长或 3200 万像素，请先压缩图片后再进行局部处理。
+        </span>
+      ) : null}
+      {exportError ? (
+        <span className="help-text" style={{ color: 'var(--danger, #B0175A)' }}>{exportError}</span>
+      ) : null}
     </div>
   )
 }
@@ -702,19 +792,17 @@ export default function StudioPage() {
   const navigate = useNavigate()
   const location = useLocation()
   const { openTasks } = useOutletContext<StudioRouteContext>()
-  const incoming = (location.state || {}) as { tool?: string; prompt?: string; asset?: Asset }
+  const incoming = (location.state || {}) as StudioRouteState
   const incomingTool = incoming.tool || 'image'
-  const incomingAssetSlots: UploadSlot[] =
-    incoming.asset && ['image', 'video'].includes(incoming.asset.kind)
-      ? [{ id: String(incoming.asset.id), name: incoming.asset.name, seed: incoming.asset.seed, url: incoming.asset.url, kind: incoming.asset.kind }]
-      : []
   const [toolId, setToolId] = useState(incomingTool)
   const [catalog, setCatalog] = useState<ModelCatalog>({ platform: [], custom: [] })
   const [assets, setAssets] = useState<Asset[]>([])
   const [products, setProducts] = useState<Product[]>([])
   const [skills, setSkills] = useState<Skill[]>([])
-  const [selectedModels, setSelectedModels] = useState<Record<string, string>>({})
-  const [prompts, setPrompts] = useState<Record<string, string>>(() => ({ ...DEFAULT_PROMPTS, [incomingTool]: incoming.prompt || DEFAULT_PROMPTS[incomingTool] || '' }))
+  const [selectedModels, setSelectedModels] = useState<Record<string, string>>(() =>
+    incoming.modelValue ? { [incomingTool]: incoming.modelValue } : {},
+  )
+  const [prompts, setPrompts] = useState<Record<string, string>>(() => ({ ...DEFAULT_PROMPTS, [incomingTool]: incoming.prompt ?? DEFAULT_PROMPTS[incomingTool] ?? '' }))
   const [counts, setCounts] = useState<Record<string, number>>({ image: 2, image_variation: 2, scene_variation: 4, pose_variation: 4, apparel_set: 6, product_retouch: 2 })
   const [imageRatio, setImageRatio] = useState('1:1')
   const [imageResolution, setImageResolution] = useState('2K')
@@ -725,7 +813,7 @@ export default function StudioPage() {
   const [videoResolution, setVideoResolution] = useState('720p')
   const [videoDuration, setVideoDuration] = useState(10)
   const [videoAudio, setVideoAudio] = useState(true)
-  const [videoMode, setVideoMode] = useState<'omni_reference' | 'first_last_frame'>('omni_reference')
+  const [videoMode, setVideoMode] = useState(incoming.videoMode ?? 'omni_reference')
   const [productRatio, setProductRatio] = useState('9:16')
   const [productResolution, setProductResolution] = useState('720p')
   const [productAudio, setProductAudio] = useState(false)
@@ -735,20 +823,9 @@ export default function StudioPage() {
   const [articleStyle, setArticleStyle] = useState('fresh')
   const [compareRatio, setCompareRatio] = useState('3:4')
   const [printBackground, setPrintBackground] = useState('transparent')
-  const [slots, setSlots] = useState<Record<string, UploadSlot[]>>({
-    image: incomingTool === 'image' ? incomingAssetSlots : [],
-    video: incomingTool === 'video' ? incomingAssetSlots : [],
-    product: [],
-    image_variation: [],
-    scene_variation: [],
-    pose_variation: [],
-    print_extract: [],
-    virtual_try_on: [],
-    apparel_set: [],
-    product_retouch: [],
-    image_inpaint: [],
-    image_erase: [],
-  })
+  const [slots, setSlots] = useState<Record<string, UploadSlot[]>>(() => ({
+    [incomingTool]: (incoming.references ?? []).map(assetToUploadSlot),
+  }))
   const [comparisonIndex, setComparisonIndex] = useState<Record<string, number>>({})
   const [skillId, setSkillId] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -759,6 +836,8 @@ export default function StudioPage() {
   const [referenceTrayCollapsed, setReferenceTrayCollapsed] = useState(false)
   const [referencePreview, setReferencePreview] = useState<UploadSlot | null>(null)
   const [inpaintOpen, setInpaintOpen] = useState(false)
+  const [inpaintMasks, setInpaintMasks] = useState<Record<string, string>>({})
+  const [maskTouched, setMaskTouched] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [skillEdit, setSkillEdit] = useState<Skill | null>(null)
   const [skillForm, setSkillForm] = useState({ name: '', description: '', content: '' })
@@ -774,15 +853,22 @@ export default function StudioPage() {
     () => [...catalog.platform.filter((model) => model.capability === capability), ...catalog.custom.filter((model) => model.capability === capability)],
     [catalog, capability],
   )
-  const modelValue = selectedModels[toolId] || allModels[0]?.value || ''
-  const currentModel = allModels.find((model) => model.value === modelValue) || allModels[0]
+  const isInpaintTool = toolId === 'image_inpaint' || toolId === 'image_erase'
+  const currentModel = useMemo(() => {
+    const pool = isInpaintTool ? allModels.filter((model) => supportsMaskEditing(model.provider)) : allModels
+    return pool.find((model) => model.value === selectedModels[toolId]) || pool[0]
+  }, [allModels, isInpaintTool, selectedModels, toolId])
+  const modelValue = currentModel?.value || ''
   const count = counts[toolId] || 1
   const duration = toolId === 'product' || toolId === 'video' ? (toolId === 'video' ? videoDuration : 15) : 0
   const activeResolution = toolId === 'video' ? videoResolution : toolId === 'product' ? productResolution : ''
   const unitCredits = modelResolutionCredits(currentModel, activeResolution)
-  const estimated = outputCost(currentModel, toolId, count, duration, activeResolution)
+  const estimated = outputCost(currentModel, toolId, isInpaintTool ? 1 : count, duration, activeResolution)
   const availableCredits = user?.credits ?? 0
   const currentSlots = slots[toolId] || []
+  const inpaintSourceSlot = isInpaintTool ? currentSlots[0] : undefined
+  const maskKey = `${toolId}:${inpaintSourceSlot?.id || ''}`
+  const inpaintMask = inpaintSourceSlot ? inpaintMasks[maskKey] || '' : ''
   const mentionOptions = useMemo<MentionOption[]>(() => {
     if (toolId === 'image') {
       return currentSlots.map((slot, index) => ({
@@ -834,6 +920,7 @@ export default function StudioPage() {
   }, [mentionMenu, mentionOptions])
   const isComparisonTool = COMPARISON_TOOLS.includes(toolId)
   const isInpaint = toolId === 'image_inpaint' || toolId === 'image_erase'
+  const isErase = toolId === 'image_erase'
   const currentProvider = currentModel?.provider || ''
   const currentModelId = currentModel?.modelId || ''
   const videoCap = videoCapability(currentProvider, currentModelId)
@@ -854,7 +941,7 @@ export default function StudioPage() {
   const pickerMaxVideos = toolId === 'video' && videoMode === 'omni_reference' ? videoCap.maxVideos : 0
   const pickerImageCount = currentSlots.filter((slot) => !isVideoUpload(slot)).length
   const pickerVideoCount = currentSlots.filter(isVideoUpload).length
-  const pickerImageRemaining = Math.max(0, pickerMaxImages - pickerImageCount)
+  const pickerImageRemaining = isInpaint ? 1 : Math.max(0, pickerMaxImages - pickerImageCount)
   const pickerVideoRemaining = Math.max(0, pickerMaxVideos - pickerVideoCount)
   const pickerRemaining =
     pickerMode === 'image'
@@ -914,7 +1001,7 @@ export default function StudioPage() {
   }, [count, imageMax, toolId])
 
   useEffect(() => {
-    if (toolId !== 'video') return
+    if (toolId !== 'video' || !currentModel) return
     if (!videoCap.durations.includes(videoDuration)) {
       setVideoDuration(videoCap.durations[Math.min(2, videoCap.durations.length - 1)])
     }
@@ -930,7 +1017,7 @@ export default function StudioPage() {
     if (videoMode === 'first_last_frame' && !videoCap.supportsFirstLast) {
       setVideoMode('omni_reference')
     }
-  }, [toolId, videoCap, videoDuration, videoResolution, videoRatio, videoAudio, videoMode])
+  }, [toolId, currentModel, videoCap, videoDuration, videoResolution, videoRatio, videoAudio, videoMode])
 
   useEffect(() => {
     if (toolId !== 'product') return
@@ -1082,6 +1169,7 @@ export default function StudioPage() {
 
   const addSlot = (slot: UploadSlot) => {
     setSlots((current) => {
+      if (isInpaint && !isVideoUpload(slot)) return { ...current, [toolId]: [slot] }
       const list = current[toolId] || []
       if (!uploadSlotFits(slot, list)) return current
       return { ...current, [toolId]: [...list, slot] }
@@ -1117,6 +1205,10 @@ export default function StudioPage() {
   }
 
   const uploadFile = async (file: File) => {
+    if (file.type.startsWith('image/') && file.size > MAX_IMAGE_BYTES) {
+      toast('图片大小不能超过 20MB', 'error')
+      return
+    }
     const form = new FormData()
     form.append('file', file)
     form.append('name', file.name)
@@ -1245,14 +1337,20 @@ export default function StudioPage() {
   const primary = async () => {
     const prompt = prompts[toolId] || ''
     const promptOptional = isComparisonTool || toolId === 'image_erase'
+    if (isInpaint && !currentSlots[0]?.url) {
+      return toast('请先上传或选择一张原图', 'error')
+    }
+    if (isInpaint && !inpaintMask) {
+      return toast('请先打开涂抹画布，标记需要处理的区域并完成涂抹', 'error')
+    }
+    if (isInpaint && !supportsMaskEditing(currentProvider)) {
+      return toast('当前模型接口不支持遮罩局部编辑，请选择 OpenAI 图片编辑协议的模型', 'error')
+    }
     if (!promptOptional && prompt.trim().length < 2) {
-      return toast('请填写创作提示词或需求描述', 'error')
+      return toast(isInpaint ? '请填写局部重绘的修改要求' : '请填写创作提示词或需求描述', 'error')
     }
     if (isComparisonTool && !(currentSlots.length)) {
       return toast('请至少上传或选择 1 张参考原图后再提交', 'error')
-    }
-    if (isInpaint && !currentSlots.length) {
-      return toast('请先上传原图，再打开涂抹画布并提交生成', 'error')
     }
     if (toolId === 'virtual_try_on' && currentSlots.length < 2) {
       return toast('请同时选择「人物参考图」与「目标服装图」后再提交生成', 'error')
@@ -1274,7 +1372,7 @@ export default function StudioPage() {
         modelId: currentModel.source === 'custom' ? currentModel.value : currentModel.modelId,
         modelLabel: currentModel.displayName,
         prompt,
-        count: counts[toolId] || 1,
+        count: isInpaint ? 1 : counts[toolId] || 1,
         duration: toolId === 'video' ? videoDuration : toolId === 'product' ? 15 : 0,
         skillId: Number(skillId) || 0,
         params: {
@@ -1293,6 +1391,7 @@ export default function StudioPage() {
           articleStyle,
           productId: products[0]?.id,
           storyboardGenerated: productStoryboard,
+          maskDataUrl: isInpaint ? inpaintMask : undefined,
         },
       })
       await Promise.all([refreshUser(), loadData()])
@@ -1300,7 +1399,8 @@ export default function StudioPage() {
         title: `${data.job.toolName}任务已提交`,
         detail: `任务 #${data.job.id} 正在后台生成，完成后产物会自动存入个人资产库；${estimated > 0 ? `预冻结 ${estimated} 积分` : '使用自有模型 0 积分'}。`,
       })
-      toast('任务已排队，可在顶部「任务」查看实时进度', 'success')
+      toast('任务已排队，可在左侧「任务」查看实时进度', 'success')
+      if (isInpaint) setMaskTouched(false)
     } catch (e) {
       toast(e instanceof Error ? e.message : '创作任务提交失败', 'error')
     } finally {
@@ -2074,15 +2174,7 @@ export default function StudioPage() {
         </>
       )
     }
-    return (
-      <div className="param-section" style={{ padding: 12, border: '1px solid var(--border)', borderRadius: 11, background: 'var(--bg-subtle)' }}>
-        <strong style={{ fontSize: 12.5, color: 'var(--ink)' }}>涂抹遮罩导出规格</strong>
-        <div className="param-hint-line">
-          按原图比例输出 PNG 成图，并在完成后自动存入对象存储与个人资产库。
-          {toolId === 'image_inpaint' ? '局部重绘需同时涂抹遮罩并填写修改要求。' : '涂抹后无需提示词即可自动填充消除杂物或水印。'}
-        </div>
-      </div>
-    )
+    return null
   }
 
   function renderStage() {
@@ -2121,7 +2213,7 @@ export default function StudioPage() {
             </div>
           </div>
           <div className="composer-meta-footer">
-            <span>支持 JPG、PNG、WebP，最多 4 张参考图（单张 &lt; 10 MB）；生成图片自动存对象存储并同步至个人资产库。</span>
+            <span>支持 JPG、PNG、WebP，最多 4 张参考图（单张 ≤ 20 MB）；生成图片自动存对象存储并同步至个人资产库。</span>
             <span className="tabular">{(prompts.image || '').length} / 4000</span>
           </div>
         </section>
@@ -2289,7 +2381,7 @@ export default function StudioPage() {
                   </button>
                 ) : null}
               </div>
-              <div style={{ fontSize: 12, color: 'var(--muted)' }}>支持 1–4 张产品原图，单张小于 10 MB；点击缩略图可放大预览细节。</div>
+              <div style={{ fontSize: 12, color: 'var(--muted)' }}>支持 1–4 张产品原图，单张不超过 20 MB；点击缩略图可放大预览细节。</div>
             </section>
             <section className="pfilm-card">
               <div className="pfilm-card-head">
@@ -2396,99 +2488,114 @@ export default function StudioPage() {
 
     if (isInpaint) {
       const sourceSlot = currentSlots[0]
-      const hasInpaintSource = Boolean(sourceSlot)
       return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <ComparisonCard
-            tool={toolId}
-            index={comparisonIndex[toolId] || 0}
-            onIndexChange={(index) => setComparisonIndex((current) => ({ ...current, [toolId]: index }))}
-            onUse={() => useExample(toolId)}
-          />
-          <section className="inpaint-source-card">
-            <div className="inpaint-source-head">
-              <div>
-                <strong>上传原图</strong>
-                <span>先将待处理的原图上传或从个人资产库选择，之后才能打开涂抹画布。</span>
-              </div>
-              <small className={hasInpaintSource ? 'is-done' : 'required'}>{hasInpaintSource ? '已上传' : '必选'}</small>
-            </div>
-            {sourceSlot ? (
-              <div className="inpaint-source-body">
-                <button
-                  type="button"
-                  className="inpaint-source-thumb"
-                  onClick={() => (sourceSlot.url ? setReferencePreview(sourceSlot) : openAssetPicker('image'))}
-                  title="点击预览原图"
-                >
-                  <Artwork seed={sourceSlot.seed} label="" sublabel={sourceSlot.name} url={sourceSlot.url} kind={sourceSlot.kind} fit="contain" />
-                </button>
-                <div className="inpaint-source-meta">
-                  <strong title={sourceSlot.name}>{sourceSlot.name}</strong>
-                  <span>已作为涂抹画布底图，替换后画布内容会同步更新。</span>
-                  <div className="inpaint-source-actions">
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => openAssetPicker('image')}>
-                      更换原图
-                    </button>
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => removeSlot(sourceSlot.id)}>
-                      移除
-                    </button>
+        <div className="local-edit-workbench">
+          <LocalEditDemo key={toolId} erase={isErase} />
+          <section className="local-edit-action" aria-label="局部编辑操作">
+            <div className="local-edit-step">
+              <span className="local-edit-step-index" aria-hidden="true">1</span>
+              <div className="local-edit-step-head"><strong>选择原图</strong></div>
+              {sourceSlot?.url ? (
+                <div className="local-edit-source">
+                  <button
+                    type="button"
+                    className="local-edit-source-thumb"
+                    onClick={() => setReferencePreview(sourceSlot)}
+                    title="点击预览原图"
+                    aria-label={`预览原图 ${sourceSlot.name}`}
+                  >
+                    <Artwork seed={sourceSlot.seed} label="" sublabel={sourceSlot.name} url={sourceSlot.url} kind={sourceSlot.kind} fit="contain" />
+                  </button>
+                  <div className="local-edit-source-meta">
+                    <strong title={sourceSlot.name}>{sourceSlot.name}</strong>
+                    <div>
+                      <button type="button" className="btn btn-outline btn-sm" onClick={() => openAssetPicker('image')}>
+                        更换原图
+                      </button>
+                      <button type="button" className="btn btn-outline btn-sm" onClick={() => removeSlot(sourceSlot.id)}>
+                        移除
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ) : (
-              <button type="button" className="inpaint-source-add" onClick={() => openAssetPicker('image')}>
-                <span className="inpaint-source-add-icon">
-                  <PlusIcon size={18} />
-                </span>
-                <strong>上传 / 选择原图</strong>
-                <small>支持 JPG、PNG、WebP，单张 &lt; 10 MB</small>
-              </button>
-            )}
-          </section>
-          <section className="inpaint-entry">
-            <span className="inpaint-entry-icon" aria-hidden="true">
-              <SparkIcon size={20} />
-            </span>
-            <div className="inpaint-entry-copy">
-              <strong>
-                {toolId === 'image_erase' ? '局部消除涂抹画布' : '局部重绘涂抹画布'}
-                {hasInpaintSource ? null : <em className="inpaint-entry-warn">需先上传原图</em>}
-              </strong>
-              <span>
-                {hasInpaintSource
-                  ? toolId === 'image_erase'
-                    ? '在弹窗中涂抹水印、路人或杂物区域，由 AI 自动填充消除。'
-                    : '在弹窗中涂抹需要替换的区域，再结合下方修改要求完成局部重绘。'
-                  : '上传原图后按钮解锁，画布会在弹窗中以该图作为底图。'}
-              </span>
+              ) : (
+                <button type="button" className="local-edit-source-add" onClick={() => openAssetPicker('image')}>
+                  <span aria-hidden="true"><PlusIcon size={18} /></span>
+                  <div>
+                    <strong>上传 / 选择原图</strong>
+                    <small>JPG、PNG、WebP，单张 ≤ 20 MB</small>
+                  </div>
+                </button>
+              )}
             </div>
-            <button
-              type="button"
-              className="btn btn-accent"
-              disabled={!hasInpaintSource}
-              title={hasInpaintSource ? '打开涂抹画布' : '请先上传原图'}
-              onClick={() => {
-                if (!hasInpaintSource) return toast('请先上传原图后再打开涂抹画布', 'error')
-                setInpaintOpen(true)
-              }}
-            >
-              {hasInpaintSource ? '打开涂抹画布' : '请先上传原图'}
-            </button>
+
+            <div className="local-edit-step">
+              <span className="local-edit-step-index" aria-hidden="true">2</span>
+              <div className="local-edit-step-head">
+                <strong>涂抹区域</strong>
+                <span>{isErase ? '用画笔圈出要移除的物体。' : '用画笔标记要修改的位置。'}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline local-edit-open"
+                  disabled={!sourceSlot?.url}
+                  title={sourceSlot?.url ? undefined : '请先选择原图'}
+                  onClick={() => {
+                    setMaskTouched(false)
+                    setInpaintOpen(true)
+                  }}
+                >
+                  {inpaintMask ? '重新涂抹' : '打开涂抹画布'}
+                </button>
+                {inpaintMask ? (
+                  <>
+                    <span className="badge badge-success">已完成涂抹</span>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => setInpaintMasks((current) => {
+                        const next = { ...current }
+                        delete next[maskKey]
+                        return next
+                      })}
+                    >
+                      清除涂抹
+                    </button>
+                  </>
+                ) : (
+                  <span className="help-text">未涂抹时无法提交生成。</span>
+                )}
+              </div>
+            </div>
+
+            <div className="local-edit-step">
+              <span className="local-edit-step-index" aria-hidden="true">3</span>
+              <div className="local-edit-step-head">
+                <label htmlFor="local-edit-prompt">
+                  <strong>{isErase ? '补充说明' : '修改要求'}</strong>
+                  <small aria-hidden="true">{isErase ? '选填' : '必填'}</small>
+                </label>
+              </div>
+              <textarea
+                id="local-edit-prompt"
+                className="textarea local-edit-prompt"
+                rows={3}
+                maxLength={1000}
+                required={!isErase}
+                value={prompts[toolId] || ''}
+                onChange={(event) => setPrompt(event.target.value)}
+                placeholder={
+                  isErase
+                    ? '例如：去掉桌面上多余的杯子，保留木质纹理。'
+                    : '例如：把灯罩改成赤陶红，保留陶瓷灯座和窗边光影。'
+                }
+              />
+            </div>
+
+            {renderParamsPanel()}
           </section>
-          <section className="studio-composer-dark" aria-label="局部修改要求">
-            <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--ink-secondary)' }}>
-              {toolId === 'image_inpaint' ? '局部重绘修改要求（必填）' : '局部消除补充说明（选填）'}
-            </span>
-            <textarea
-              className="composer-textarea-dark"
-              style={{ minHeight: 76 }}
-              maxLength={1000}
-              value={prompts[toolId] || (toolId === 'image_inpaint' ? '将涂抹区域替换为自然柔和木纹背景，保留主体边缘光影。' : '')}
-              onChange={(event) => setPrompt(event.target.value)}
-              placeholder={toolId === 'image_inpaint' ? '描述涂抹区域需要替换成什么内容' : '可补充需要消除的杂物类型或边缘处理要求'}
-            />
-          </section>
+
           <Modal
             open={inpaintOpen}
             title={toolId === 'image_erase' ? '局部消除涂抹画布' : '局部重绘涂抹画布'}
@@ -2497,18 +2604,35 @@ export default function StudioPage() {
             footer={
               <>
                 <span className="help-text" style={{ marginRight: 'auto' }}>
-                  关闭画布后可继续填写修改要求
+                  {isErase ? '可补充杂物或边缘处理要求' : '返回后填写修改要求'}
                 </span>
                 <button type="button" className="btn btn-outline" onClick={() => setInpaintOpen(false)}>
                   取消
                 </button>
-                <button type="button" className="btn btn-accent" onClick={() => setInpaintOpen(false)}>
+                <button type="button" className="btn btn-accent" onClick={() => window.dispatchEvent(new Event('studio-inpaint-finish'))}>
                   完成涂抹
                 </button>
               </>
             }
           >
-            <InpaintCanvas erase={toolId === 'image_erase'} src={sourceSlot?.url} />
+            <InpaintCanvas
+              erase={isErase}
+              src={sourceSlot?.url}
+              initialMask={inpaintMask || undefined}
+              onDirty={() => setMaskTouched(true)}
+              onComplete={(mask) => {
+                if (mask) {
+                  setInpaintMasks((current) => ({ ...current, [maskKey]: mask }))
+                } else if (maskTouched) {
+                  setInpaintMasks((current) => {
+                    const next = { ...current }
+                    delete next[maskKey]
+                    return next
+                  })
+                }
+                setInpaintOpen(false)
+              }}
+            />
           </Modal>
         </div>
       )
@@ -2526,119 +2650,34 @@ export default function StudioPage() {
     )
   }
 
-  return (
-    <section id="view-studio" className="view-section active" aria-label="AI 创作工坊">
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">AI 创作工坊</h1>
-          <p className="page-sub">集合内容创作、POD 电商素材与 AI 修图共 13 项能力；右侧自由切换平台积分接口或自有大模型。</p>
-        </div>
-        {SHOW_SKILLS ? <div className="page-actions">
-          <button type="button" className="btn btn-outline btn-sm" onClick={() => setSkillsOpen(true)}>
-            管理 @技能库 ({skills.length})
-          </button>
-        </div> : null}
-      </div>
-
-      <div className="studio-grid">
-        <aside className="studio-tools-panel" aria-label="13项创作工具目录">
-          {[
-            ['base', '基础内容创作'],
-            ['pod', 'POD 电商素材'],
-            ['retouch', 'AI 商业修图'],
-          ].map(([group, groupName]) => (
-            <div key={group}>
-              <div className="tool-group-title">
-                <span>{groupName}</span>
-                <span className="tabular">{STUDIO_TOOLS.filter((tool) => tool.group === group).length}</span>
-              </div>
-              <div>
-                {STUDIO_TOOLS.filter((tool) => tool.group === group).map((tool) => (
-                  <button
-                    key={tool.id}
-                    type="button"
-                    className={`tool-btn ${toolId === tool.id ? 'active' : ''}`}
-                    onClick={() => {
-                      setToolId(tool.id)
-                      setInpaintOpen(false)
-                      setNotice(null)
-                      if (!prompts[tool.id] && DEFAULT_PROMPTS[tool.id]) setPrompts((current) => ({ ...current, [tool.id]: DEFAULT_PROMPTS[tool.id] }))
-                    }}
-                    title={tool.desc}
-                  >
-                    <span>{tool.name}</span>
-                    <span className="tool-btn-tag">{tool.tag}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
-        </aside>
-
-        <div className="studio-stage">
-          <div className="stage-header">
-            <div className="stage-title-row">
-              <strong style={{ fontSize: 16 }}>{currentTool.name}</strong>
-              <span className="stage-ai-tag">AI 生成 · {currentTool.desc}</span>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="dark-btn" onClick={openTasks}>
-                查看任务进度
-              </button>
-              <button type="button" className="dark-btn" onClick={() => navigate('/library', { state: { tab: 'assets' } })}>
-                个人资产库 →
-              </button>
-            </div>
-          </div>
-          {notice ? (
-            <aside className="studio-submission-notice" role="status" aria-live="polite">
-              <div className="studio-submission-notice-icon" aria-hidden="true">
-                <CheckIcon size={20} />
-              </div>
-              <div className="studio-submission-notice-body">
-                <strong>{notice.title}</strong>
-                <p>{notice.detail}</p>
-                <div className="studio-submission-notice-links">
-                  <button type="button" className="btn btn-sm btn-accent" onClick={() => navigate('/library', { state: { tab: 'assets' } })}>
-                    前往个人资产库 →
-                  </button>
-                  <button type="button" className="btn btn-sm btn-outline" onClick={openTasks}>
-                    查看任务进度
-                  </button>
-                </div>
-              </div>
-              <button type="button" className="studio-submission-notice-close" aria-label="关闭创作提示" onClick={() => setNotice(null)}>
-                ×
-              </button>
-            </aside>
-          ) : null}
-          {renderStage()}
-        </div>
-
-        <aside className="studio-params-panel" aria-label={paramsTitle}>
+  function renderParamsPanel() {
+    const modelPool = isInpaint ? allModels.filter((model) => supportsMaskEditing(model.provider)) : allModels
+    const platformModels = modelPool.filter((model) => model.source !== 'custom')
+    const customModels = modelPool.filter((model) => model.source === 'custom')
+    return (
+        <aside className={isInpaint ? 'local-edit-settings' : 'studio-params-panel'} aria-label={paramsTitle}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <strong style={{ fontSize: 14.5 }}>{paramsTitle}</strong>
-            <span className="badge badge-accent tabular">{displayEstimated > 0 ? `预计 ${displayEstimated} 积分` : '0 积分（自有）'}</span>
+            <span className="badge badge-accent tabular">
+              {!currentModel ? '暂无可用模型' : displayEstimated > 0 ? `预计 ${displayEstimated} 积分` : '0 积分（自有）'}
+            </span>
           </div>
           <div className="field">
-            <span className="field-label">{modelFieldLabel}</span>
-            <Select className="select" value={modelValue} onChange={(event) => setSelectedModels((current) => ({ ...current, [toolId]: event.target.value }))}>
-              {catalog.platform.filter((model) => model.capability === capability).length ? (
+            <label className="field-label" htmlFor="studio-model">{isInpaint ? '生图模型' : modelFieldLabel}</label>
+            <Select id="studio-model" className="select" value={modelValue} onChange={(event) => setSelectedModels((current) => ({ ...current, [toolId]: event.target.value }))}>
+              {modelPool.length ? null : <option value="">暂无可调用模型</option>}
+              {platformModels.length ? (
                 <optgroup label="轨道 A · 平台统一接口（按共用积分池扣费）">
-                  {catalog.platform
-                    .filter((model) => model.capability === capability)
-                    .map((model) => (
+                  {platformModels.map((model) => (
                       <option key={model.value} value={model.value}>
                         平台接口 · {model.providerName} {model.displayName}（{model.credits} 积分/{model.unit}）
                       </option>
                     ))}
                 </optgroup>
               ) : null}
-              {catalog.custom.filter((model) => model.capability === capability).length ? (
+              {customModels.length ? (
                 <optgroup label="轨道 B · 我的自定义大模型（0 积分直连）">
-                  {catalog.custom
-                    .filter((model) => model.capability === capability)
-                    .map((model) => (
+                  {customModels.map((model) => (
                       <option key={model.value} value={model.value}>
                         自有接口 (0 积分) · {model.providerName}
                       </option>
@@ -2647,7 +2686,13 @@ export default function StudioPage() {
               ) : null}
             </Select>
             <span className="help-text">
-              {currentModel?.source === 'custom'
+              {isInpaint && !modelPool.length
+                ? '局部重绘/消除需要支持遮罩编辑的 OpenAI 图片编辑协议模型（火山方舟与 Google 生图接口暂不支持），请在后台启用或绑定自有模型。'
+                : !currentModel
+                ? '当前能力没有可调用的模型，请在后台启用供应商模型，或在个人中心绑定自有大模型。'
+                : isInpaint
+                ? '局部处理每次生成 1 张，仅修改涂抹区域；当前使用支持遮罩编辑的图片编辑接口。'
+                : currentModel.source === 'custom'
                 ? '当前使用个人绑定密钥直连模型，不消耗平台积分。'
                 : toolId === 'product' && !productStoryboard
                   ? '生成结构化分镜脚本约 4 积分（成片按实际秒数另计）。'
@@ -2665,9 +2710,7 @@ export default function StudioPage() {
 
           {renderRightForm()}
 
-          {!isComparisonTool && !isInpaint && toolId !== 'video' && toolId !== 'image' ? null : null}
-
-          {isComparisonTool || isInpaint ? (
+          {isComparisonTool ? (
             <div className="field">
               <span className="field-label">
                 {toolId === 'virtual_try_on'
@@ -2720,14 +2763,108 @@ export default function StudioPage() {
             disabled={busy}
             title={toolId === 'product' && !productStoryboard ? '生成分镜脚本' : '提交生成'}
           >
-            {busy ? '正在提交…' : primaryLabel}
+            {busy ? '正在提交…' : isInpaint ? (isErase ? '生成消除结果' : '生成重绘结果') : primaryLabel}
           </button>
+          {isInpaint ? <p className="help-text">成图完成后会保存到个人资产库。</p> : null}
         </aside>
+    )
+  }
+
+  return (
+    <section id="view-studio" className="view-section active" aria-label="AI 创作工坊">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">AI 创作工坊</h1>
+          <p className="page-sub">集合内容创作、POD 电商素材与 AI 修能力；右侧自由切换平台积分接口或自有大模型。</p>
+        </div>
+        {SHOW_SKILLS ? <div className="page-actions">
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => setSkillsOpen(true)}>
+            管理 @技能库 ({skills.length})
+          </button>
+        </div> : null}
+      </div>
+
+      <div className={`studio-grid${isInpaint ? ' is-local-edit' : ''}`}>
+        <aside className="studio-tools-panel" aria-label="13项创作工具目录">
+          {[
+            ['base', '基础内容创作'],
+            ['pod', 'POD 电商素材'],
+            ['retouch', 'AI 商业修图'],
+          ].map(([group, groupName]) => (
+            <div key={group}>
+              <div className="tool-group-title">
+                <span>{groupName}</span>
+                <span className="tabular">{STUDIO_TOOLS.filter((tool) => tool.group === group).length}</span>
+              </div>
+              <div>
+                {STUDIO_TOOLS.filter((tool) => tool.group === group).map((tool) => (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    className={`tool-btn ${toolId === tool.id ? 'active' : ''}`}
+                    onClick={() => {
+                      setToolId(tool.id)
+                      setInpaintOpen(false)
+                      setNotice(null)
+                      if (!prompts[tool.id] && DEFAULT_PROMPTS[tool.id]) setPrompts((current) => ({ ...current, [tool.id]: DEFAULT_PROMPTS[tool.id] }))
+                    }}
+                    title={tool.desc}
+                  >
+                    <span>{tool.name}</span>
+                    <span className="tool-btn-tag">{tool.tag}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </aside>
+
+        <div className="studio-stage">
+          <div className="stage-header">
+            <div className="stage-title-row">
+              <strong style={{ fontSize: 16 }}>{currentTool.name}</strong>
+              {isInpaint ? null : <span className="stage-ai-tag">AI 生成 · {currentTool.desc}</span>}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="dark-btn" onClick={openTasks}>
+                查看任务进度
+              </button>
+              <button type="button" className="dark-btn" onClick={() => navigate('/library', { state: { tab: 'assets' } })}>
+                个人资产库 →
+              </button>
+            </div>
+          </div>
+          {notice ? (
+            <aside className="studio-submission-notice" role="status" aria-live="polite">
+              <div className="studio-submission-notice-icon" aria-hidden="true">
+                <CheckIcon size={20} />
+              </div>
+              <div className="studio-submission-notice-body">
+                <strong>{notice.title}</strong>
+                <p>{notice.detail}</p>
+                <div className="studio-submission-notice-links">
+                  <button type="button" className="btn btn-sm btn-accent" onClick={() => navigate('/library', { state: { tab: 'assets' } })}>
+                    前往个人资产库 →
+                  </button>
+                  <button type="button" className="btn btn-sm btn-outline" onClick={openTasks}>
+                    查看任务进度
+                  </button>
+                </div>
+              </div>
+              <button type="button" className="studio-submission-notice-close" aria-label="关闭创作提示" onClick={() => setNotice(null)}>
+                ×
+              </button>
+            </aside>
+          ) : null}
+          {renderStage()}
+        </div>
+
+        {isInpaint ? null : renderParamsPanel()}
       </div>
 
       <Modal
         open={pickerOpen}
-        title="选择参考内容"
+        title={isInpaint ? '选择原图' : '选择参考内容'}
         wide
         className="asset-picker-modal"
         onClose={closeAssetPicker}
@@ -2781,11 +2918,13 @@ export default function StudioPage() {
             onClick={clearCurrentReferences}
             disabled={!currentSlots.length}
           >
-            清空全部参考
+            {isInpaint ? '移除原图' : '清空全部参考'}
           </button>
         </div>
         <div className="asset-picker-note">
-          {pickerMode === 'any'
+          {isInpaint
+            ? '选择一张资产库图片，或上传新文件。'
+            : pickerMode === 'any'
             ? '图片与视频可混合多选；视频参考会通过对象存储临时签名链接提供给模型。'
             : '从个人资产库多选，或直接上传新文件转存至统一对象存储。'}
         </div>

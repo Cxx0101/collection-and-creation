@@ -30,7 +30,6 @@ export default function CreditsAdminPage() {
   const { toast } = useAdmin()
   const [packages, setPackages] = useState<CreditPackage[]>([])
   const [orders, setOrders] = useState<OrderRow[]>([])
-  const [settings, setSettings] = useState<Record<string, string>>({})
   const [secrets, setSecrets] = useState<Record<string, boolean>>({})
   const [packageOpen, setPackageOpen] = useState(false)
   const [packageEdit, setPackageEdit] = useState<CreditPackage | null>(null)
@@ -67,7 +66,6 @@ export default function CreditsAdminPage() {
         api<OrderRow[]>('/admin/orders'),
       ])
       setPackages(packageList)
-      setSettings(settingsData.settings)
       setSecrets(settingsData.secretsConfigured)
       setOrders(ordersData)
       setPaymentForm({
@@ -170,7 +168,6 @@ export default function CreditsAdminPage() {
     setBusy(true)
     try {
       const next: Record<string, string> = {
-        ...settings,
         'payment.alipay.enabled': String(paymentForm.alipayEnabled),
         'payment.wechat.enabled': String(paymentForm.wechatEnabled),
         'payment.mockMode': String(paymentForm.mockMode),
@@ -191,7 +188,6 @@ export default function CreditsAdminPage() {
       if (paymentForm.wechatPlatformPublicKey.trim()) next['payment.wechat.platformPublicKey'] = paymentForm.wechatPlatformPublicKey.trim()
       if (paymentForm.fyepayKey.trim()) next['payment.fyepay.key'] = paymentForm.fyepayKey.trim()
       await put('/admin/settings', { settings: next })
-      setSettings(next)
       setSecrets((current) => ({
         ...current,
         'payment.alipay.privateKey': current['payment.alipay.privateKey'] || Boolean(paymentForm.alipayPrivateKey),
@@ -210,9 +206,17 @@ export default function CreditsAdminPage() {
   }
 
   const markPaid = async (row: OrderRow) => {
-    if (!window.confirm(`确认订单 ${row.order.orderNo} 已线下核实到账，并手动入账？`)) return
+    const tradeNo = window.prompt(
+      `人工核销订单 ${row.order.orderNo}：请先在支付渠道后台核实到账，然后粘贴该笔支付的真实交易号。`,
+      row.order.externalTradeNo || '',
+    )
+    if (tradeNo === null) return
+    if (!tradeNo.trim()) {
+      toast('必须填写真实支付交易号才能核销入账', 'error')
+      return
+    }
     try {
-      await post(`/admin/orders/${row.order.id}/mark-paid`)
+      await post(`/admin/orders/${row.order.id}/mark-paid`, { tradeNo: tradeNo.trim() })
       await load()
       toast('订单已核销并完成积分入账', 'success')
     } catch (error) {

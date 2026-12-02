@@ -206,15 +206,19 @@ function RecordPlan({ params, assets, mode, open, sourceImages }: {
 
 export default function CloneHistoryPage() {
   const { mode } = useParams()
+  const { toast } = useApp()
   const [products, setProducts] = useState<Product[]>([])
 
   useEffect(() => {
     const controller = new AbortController()
     void api<Product[]>('/products', { signal: controller.signal })
       .then(setProducts)
-      .catch(() => {})
+      .catch((error) => {
+        if (controller.signal.aborted) return
+        toast(error instanceof Error ? error.message : '商品资料加载失败，记录中的商品名称可能不完整', 'error')
+      })
     return () => controller.abort()
-  }, [])
+  }, [toast])
 
   if (mode !== 'photo' && mode !== 'video') return <Navigate to="/clone/history/video" replace />
   return <CloneHistory key={mode} mode={mode} products={products} />

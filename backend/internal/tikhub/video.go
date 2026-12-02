@@ -53,7 +53,7 @@ func (c *Client) DouyinVideo(ctx context.Context, awemeID, shareURL string) (Ite
 	if detail == nil {
 		return Item{}, errors.New("抖音未返回作品内容，请确认链接有效")
 	}
-	item, ok := normalizeDouyin(detail)
+	item, ok := normalizeDouyin(detail, c.heatWeights)
 	if !ok {
 		return Item{}, errors.New("抖音作品缺少标题或互动数据，无法作为复刻原帖")
 	}

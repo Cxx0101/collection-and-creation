@@ -3,6 +3,7 @@ package httpapi
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"sparkstudio/backend/internal/models"
 )
@@ -87,7 +90,16 @@ func (s *Server) CreateOrder(c *gin.Context) {
 	} else {
 		order.PayMode = "qrcode"
 	}
-	if err := s.DB.Create(&order).Error; err != nil {
+	if err := s.DB.Transaction(func(tx *gorm.DB) error {
+		var fresh models.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&fresh, u.ID).Error; err != nil {
+			return err
+		}
+		if fresh.Status != "active" {
+			return errAccountInactive
+		}
+		return tx.Create(&order).Error
+	}); err != nil {
 		Fail(c, 500, "订单创建失败")
 		return
 	}
@@ -102,7 +114,7 @@ func (s *Server) CreateOrder(c *gin.Context) {
 		}
 		if err != nil {
 			log.Printf("payment order %s create failed: %v", order.OrderNo, err)
-			s.DB.Model(&order).Update("status", "failed")
+			s.DB.Model(&order).Where("status = ?", "pending").Update("status", "failed")
 			Fail(c, 502, err.Error())
 			return
 		}
@@ -124,7 +136,7 @@ func (s *Server) GetMyOrder(c *gin.Context) {
 		Fail(c, 404, "订单不存在")
 		return
 	}
-	if order.Status == "pending" && order.Gateway == "fyepay" {
+	if (order.Status == "pending" || order.Status == "failed") && order.Gateway == "fyepay" {
 		refreshed, err := s.reconcilePendingFyepayOrder(c.Request.Context(), &order)
 		if err != nil {
 			log.Printf("fyepay order query failed for %s: %v", order.OrderNo, err)
@@ -147,15 +159,15 @@ func (s *Server) MockPayOrder(c *gin.Context) {
 		Fail(c, 404, "订单不存在")
 		return
 	}
-	if order.Status == "paid" {
-		OK(c, order)
-		return
-	}
-	if order.Status != "pending" {
-		Fail(c, 400, "订单状态不可支付")
+	if order.Gateway != "mock" && !(order.Gateway == "" && strings.HasPrefix(order.PayURL, "/credits?mockOrder=")) {
+		Fail(c, 400, "该订单不支持模拟支付")
 		return
 	}
 	order, err := s.settlePaidOrder(order.OrderNo, order.Channel, "mock-"+order.OrderNo, order.AmountCents, "mock")
+	if errors.Is(err, errPaymentExpired) {
+		Fail(c, 409, err.Error())
+		return
+	}
 	if err != nil {
 		Fail(c, 500, "支付入账失败")
 		return
@@ -202,7 +214,7 @@ func (s *Server) AlipayNotify(c *gin.Context) {
 		return
 	}
 	if _, err := s.settlePaidOrder(
-		values.Get("out_trade_no"), "alipay", firstNonEmptyText(values.Get("trade_no"), values.Get("out_trade_no")),
+		values.Get("out_trade_no"), "alipay", values.Get("trade_no"),
 		amountCents, "alipay_notify",
 	); err != nil {
 		log.Printf("alipay notify credit failed: %v", err)

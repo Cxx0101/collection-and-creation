@@ -12,8 +12,8 @@ export const STUDIO_TOOLS: StudioTool[] = [
   { id: 'virtual_try_on', group: 'pod', name: 'AI 穿衣', tag: '双图', desc: '需同时上传人物图与服装图实现自然试穿' },
   { id: 'apparel_set', group: 'pod', name: '服装套图', tag: '6-9张', desc: '基于正反面/模特图生成主图、版型与细节套图' },
   { id: 'product_retouch', group: 'retouch', name: '商品精修', tag: '棚拍', desc: '去除杂乱反光，还原商业级质感打光' },
-  { id: 'image_inpaint', group: 'retouch', name: '涂抹局部重绘', tag: '画笔', desc: '使用交互画笔涂抹遮罩区域，按提示词局部替换' },
-  { id: 'image_erase', group: 'retouch', name: '涂抹局部消除', tag: '画笔', desc: '涂抹水印、路人或杂物后智能填充消除' },
+  { id: 'image_inpaint', group: 'retouch', name: '局部重绘', tag: '画笔', desc: '使用交互画笔涂抹遮罩区域，按提示词局部替换' },
+  { id: 'image_erase', group: 'retouch', name: '局部消除', tag: '画笔', desc: '涂抹水印、路人或杂物后智能填充消除' },
 ]
 
 export const GALLERY_TEMPLATES = [

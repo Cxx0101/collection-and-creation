@@ -5,7 +5,7 @@ import { Confirm, Empty, Modal } from '../components'
 import { Select } from '../Select'
 import type { AdminUser } from '../types'
 
-type SettingsPayload = { settings: Record<string, string>; secretsConfigured: Record<string, boolean> }
+type SettingsPayload = { settings: Record<string, string> }
 
 const EMPTY_USER = {
   phone: '',
@@ -20,7 +20,6 @@ export default function UsersPage() {
   const { toast } = useAdmin()
   const [users, setUsers] = useState<AdminUser[]>([])
   const [search, setSearch] = useState('')
-  const [settings, setSettings] = useState<Record<string, string>>({})
   const [policy, setPolicy] = useState({
     enabled: true,
     smsRequired: false,
@@ -53,7 +52,6 @@ export default function UsersPage() {
   const loadSettings = useCallback(async () => {
     try {
       const data = await api<SettingsPayload>('/admin/settings')
-      setSettings(data.settings)
       setPolicy({
         enabled: data.settings['registration.enabled'] === 'true',
         smsRequired: data.settings['registration.smsRequired'] === 'true',
@@ -87,7 +85,6 @@ export default function UsersPage() {
     setBusy(true)
     try {
       const next = {
-        ...settings,
         'registration.enabled': String(policy.enabled),
         'registration.smsRequired': String(policy.smsRequired),
         'registration.giftCredits': String(policy.giftCredits),
@@ -96,7 +93,6 @@ export default function UsersPage() {
         'sms.templateCode': policy.smsTemplateCode,
       }
       await put('/admin/settings', { settings: next })
-      setSettings(next)
       toast('注册策略与短信网关参数已保存并即时生效', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '策略保存失败', 'error')
@@ -195,7 +191,7 @@ export default function UsersPage() {
       await del(`/admin/users/${deleteTarget.id}`)
       setUsers((current) => current.filter((user) => user.id !== deleteTarget.id))
       setDeleteTarget(null)
-      toast('用户及其私有数据已删除')
+      toast('用户已删除，历史财务记录保留')
     } catch (error) {
       toast(error instanceof Error ? error.message : '删除用户失败', 'error')
     }
@@ -569,7 +565,7 @@ export default function UsersPage() {
       <Confirm
         open={Boolean(deleteTarget)}
         title="确认删除用户"
-        description={`将永久删除「${deleteTarget?.nickname || ''}」（${deleteTarget?.phone || ''}）及该用户的商品、素材、采集、任务与模型配置，此操作不可恢复。`}
+        description={`将永久删除「${deleteTarget?.nickname || ''}」（${deleteTarget?.phone || ''}）及私有素材和配置。存在积分、支付记录或运行中任务时将拒绝删除，可改为禁用账号。`}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => void removeUser()}
       />

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"sparkstudio/backend/internal/ai"
+	"sparkstudio/backend/internal/egress"
 	"sparkstudio/backend/internal/models"
 )
 
@@ -222,6 +223,9 @@ func cloneJobTempDir(jobID uint) (string, error) {
 func (s *Server) downloadCloneResource(
 	ctx context.Context, rawURL, referer string, limit int64,
 ) ([]byte, string, error) {
+	if err := egress.ValidateURL(rawURL); err != nil {
+		return nil, "", fmt.Errorf("素材地址无效：%w", err)
+	}
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
 		return nil, "", errors.New("素材地址无效")
@@ -238,7 +242,7 @@ func (s *Server) downloadCloneResource(
 	if strings.TrimSpace(referer) != "" {
 		req.Header.Set("Referer", referer)
 	}
-	client := &http.Client{Timeout: 3 * time.Minute}
+	client := egress.MediaClient(3 * time.Minute)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, "", err
@@ -324,30 +328,43 @@ func detectCloneShots(ctx context.Context, path string, duration float64) ([]clo
 	limit := mathMin(duration, cloneMaxSeconds)
 	shotCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(shotCtx, ffmpegBinary(),
-		"-hide_banner", "-nostats", "-i", path,
-		"-filter:v", "select='gt(scene,0.12)',showinfo", "-an", "-f", "null", "-",
+	cuts, err := detectVideoShotCuts(shotCtx, path, limit, "select='gt(scene,0.12)',showinfo")
+	if err != nil {
+		return nil, err
+	}
+	ranges := shotRangesFromCuts(cuts, limit)
+	if len(ranges) == 0 {
+		return nil, errors.New("原视频过短，无法获得有效镜头")
+	}
+	return ranges, nil
+}
+
+func detectVideoShotCuts(ctx context.Context, path string, duration float64, filter string) ([]float64, error) {
+	cmd := exec.CommandContext(ctx, ffmpegBinary(),
+		"-hide_banner", "-nostats", "-protocol_whitelist", "file,pipe", "-t", fmt.Sprintf("%.6f", duration), "-i", path,
+		"-map", "0:v:0", "-filter:v", filter, "-an", "-f", "null", "-",
 	)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("FFmpeg 镜头检测失败：%w", err)
 	}
-	boundaries := []float64{0}
+	var cuts []float64
 	for _, match := range scenePTSRegexp.FindAllStringSubmatch(string(output), -1) {
-		value, err := strconv.ParseFloat(match[1], 64)
-		if err != nil || value >= limit-cloneMinShotSeconds {
-			continue
+		if value, err := strconv.ParseFloat(match[1], 64); err == nil {
+			cuts = append(cuts, value)
 		}
-		if len(boundaries) == 0 || value-boundaries[len(boundaries)-1] >= cloneMinShotSeconds {
+	}
+	return cuts, nil
+}
+
+func shotRangesFromCuts(cuts []float64, duration float64) []cloneClipRange {
+	boundaries := []float64{0}
+	for _, value := range cuts {
+		if value < duration-cloneMinShotSeconds && value-boundaries[len(boundaries)-1] >= cloneMinShotSeconds {
 			boundaries = append(boundaries, value)
 		}
 	}
-	boundaries = append(boundaries, limit)
-	ranges := rangesFromBoundaries(boundaries)
-	if len(ranges) == 0 {
-		return nil, errors.New("原视频过短，无法获得有效镜头")
-	}
-	return ranges, nil
+	return rangesFromBoundaries(append(boundaries, duration))
 }
 
 func rangesFromBoundaries(boundaries []float64) []cloneClipRange {

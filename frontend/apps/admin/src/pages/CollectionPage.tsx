@@ -128,7 +128,7 @@ export default function CollectionPage() {
             </div>
             <div className="field">
               <span className="field-label">可选出站代理 Proxy（留空直连）</span>
-              <input className="input" value={proxyUrl} onChange={(event) => setProxyUrl(event.target.value)} placeholder="http://127.0.0.1:7890 或 socks5://..." />
+              <input className="input" value={proxyUrl} onChange={(event) => setProxyUrl(event.target.value)} placeholder="开发可用本地代理；生产需公网 HTTPS 代理" />
             </div>
             <div className="grid-2">
               <div className="field">

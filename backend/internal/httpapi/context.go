@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 
@@ -16,6 +18,7 @@ type Server struct {
 	DB        *gorm.DB
 	UploadDir string
 	PublicURL string
+	workers   sync.WaitGroup
 }
 
 func OK(c *gin.Context, data interface{}) {
@@ -39,8 +42,15 @@ func (s *Server) AuthRequired() gin.HandlerFunc {
 			return
 		}
 		var u models.User
-		if err := s.DB.First(&u, claims.UserID).Error; err != nil {
+		if claims.UserID == 0 {
+			Fail(c, http.StatusUnauthorized, "登录已失效，请重新登录")
+			return
+		}
+		if err := s.DB.WithContext(c.Request.Context()).First(&u, claims.UserID).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 			Fail(c, http.StatusUnauthorized, "账号不存在")
+			return
+		} else if err != nil {
+			Fail(c, http.StatusServiceUnavailable, "暂时无法验证登录状态，请稍后重试")
 			return
 		}
 		if u.Status != "active" || u.TokenVersion != claims.TokenVersion {
@@ -73,6 +83,9 @@ func CurrentUser(c *gin.Context) *models.User {
 }
 
 func IDParam(c *gin.Context, name string) uint {
-	n, _ := strconv.ParseUint(c.Param(name), 10, 64)
+	n, err := strconv.ParseUint(c.Param(name), 10, strconv.IntSize)
+	if err != nil {
+		return 0
+	}
 	return uint(n)
 }

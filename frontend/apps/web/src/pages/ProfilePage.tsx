@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { api, del, patch, post, put, setToken } from '../api'
 import { useApp } from '../AppContext'
+import { UserAvatar } from '../Brand'
 import { ConfirmModal, Modal } from '../components'
 import { Select } from '../Select'
 import type { RemoteModelOption, UserProvider, WechatAccount } from '../types'
@@ -62,6 +63,12 @@ export default function ProfilePage() {
   const [nickname, setNickname] = useState(user?.nickname || '')
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
+  const [avatarFile, setAvatarFile] = useState<File | null>(null)
+  const [avatarPreview, setAvatarPreview] = useState('')
+  const [avatarError, setAvatarError] = useState('')
+  const [uploadingAvatar, setUploadingAvatar] = useState(false)
+  const avatarInputRef = useRef<HTMLInputElement>(null)
+  const avatarPreviewRef = useRef('')
   const [egressIp, setEgressIp] = useState('')
   const [providers, setProviders] = useState<UserProvider[]>([])
   const [wechats, setWechats] = useState<WechatAccount[]>([])
@@ -80,26 +87,34 @@ export default function ProfilePage() {
 
   const load = useCallback(async () => {
     try {
-      const [providerList, wechatList, ip] = await Promise.all([
+      const [providerList, wechatList] = await Promise.all([
         api<UserProvider[]>('/profile/providers'),
         api<WechatAccount[]>('/profile/wechats'),
-        api<{ ip: string }>('/profile/egress-ip'),
       ])
       setProviders(providerList)
       setWechats(wechatList)
-      setEgressIp(ip.ip || '')
     } catch (error) {
       toast(error instanceof Error ? error.message : '个人配置加载失败', 'error')
+    }
+    try {
+      const ip = await api<{ ip: string }>('/profile/egress-ip')
+      setEgressIp(ip.ip || '')
+    } catch {
+      setEgressIp('')
     }
   }, [toast])
 
   useEffect(() => {
     setNickname(user?.nickname || '')
-  }, [user])
+  }, [user?.nickname])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  useEffect(() => () => {
+    if (avatarPreviewRef.current) URL.revokeObjectURL(avatarPreviewRef.current)
+  }, [])
 
   if (!user) return <Navigate to="/login" replace />
 
@@ -129,8 +144,56 @@ export default function ProfilePage() {
 
   const copyIp = async () => {
     if (!egressIp) return toast('管理员尚未配置服务器出口 IP', 'error')
-    await navigator.clipboard.writeText(egressIp)
-    toast('已复制服务器出口 IP', 'success')
+    try {
+      await navigator.clipboard.writeText(egressIp)
+      toast('已复制服务器出口 IP', 'success')
+    } catch {
+      toast('当前浏览器不允许读取剪贴板，请手动复制', 'error')
+    }
+  }
+
+  const selectAvatar = (file?: File) => {
+    setAvatarError('')
+    if (!file) return
+    if (!['image/jpeg', 'image/png'].includes(file.type)) {
+      setAvatarError('请选择 JPG 或 PNG 图片')
+      return
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setAvatarError('头像不能超过 5 MB')
+      return
+    }
+    if (avatarPreviewRef.current) URL.revokeObjectURL(avatarPreviewRef.current)
+    const preview = URL.createObjectURL(file)
+    avatarPreviewRef.current = preview
+    setAvatarPreview(preview)
+    setAvatarFile(file)
+  }
+
+  const resetAvatarSelection = () => {
+    if (avatarPreviewRef.current) URL.revokeObjectURL(avatarPreviewRef.current)
+    avatarPreviewRef.current = ''
+    setAvatarPreview('')
+    setAvatarFile(null)
+    if (avatarInputRef.current) avatarInputRef.current.value = ''
+  }
+
+  const uploadAvatar = async () => {
+    if (!avatarFile || uploadingAvatar) return
+    setAvatarError('')
+    setUploadingAvatar(true)
+    try {
+      const form = new FormData()
+      form.append('file', avatarFile)
+      await api<{ avatarUrl: string }>('/me/avatar', { method: 'POST', body: form })
+      await refreshUser()
+      resetAvatarSelection()
+      toast('头像已更新', 'success')
+    } catch (error) {
+      setAvatarError(error instanceof Error ? error.message : '头像上传失败')
+    } finally {
+      setUploadingAvatar(false)
+    }
   }
 
   const openProvider = (provider?: UserProvider) => {
@@ -312,6 +375,40 @@ export default function ProfilePage() {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>账号与安全设置</h2>
               <span className="badge badge-success">已认证用户</span>
+            </div>
+            <div className="profile-avatar-row">
+              <UserAvatar src={avatarPreview || user.avatarUrl} name={user.nickname} size={64} />
+              <div className="profile-avatar-copy">
+                <strong>个人头像</strong>
+                <p id="avatar-upload-hint">支持 JPG / PNG，单张不超过 5 MB；上传后会同步到侧栏和手机顶栏。</p>
+                <div className="profile-avatar-actions">
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => avatarInputRef.current?.click()} disabled={uploadingAvatar}>
+                    {avatarPreview ? '重新选择' : '选择图片'}
+                  </button>
+                  {avatarPreview ? (
+                    <>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => void uploadAvatar()} disabled={uploadingAvatar}>
+                        {uploadingAvatar ? '上传中…' : '上传头像'}
+                      </button>
+                      <button type="button" className="btn btn-outline btn-sm" onClick={resetAvatarSelection} disabled={uploadingAvatar}>
+                        取消
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+                {avatarError ? <span className="profile-avatar-error" role="alert">{avatarError}</span> : null}
+              </div>
+              <input
+                ref={avatarInputRef}
+                type="file"
+                accept="image/jpeg,image/png"
+                aria-describedby="avatar-upload-hint"
+                hidden
+                onChange={(event) => {
+                  selectAvatar(event.target.files?.[0])
+                  event.target.value = ''
+                }}
+              />
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
               <div className="field">

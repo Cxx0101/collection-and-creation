@@ -12,6 +12,7 @@ const CHANNEL_LABELS: Record<string, string> = { alipay: '支付宝', wechat: '�
 const STATUS_LABELS: Record<string, string> = {
   pending: '待支付',
   paid: '已支付',
+  expired: '已过期',
   failed: '支付发起失败',
   closed: '已关闭',
   refunded: '已退款',
@@ -19,6 +20,14 @@ const STATUS_LABELS: Record<string, string> = {
 
 function money(cents: number) {
   return `¥${(cents / 100).toFixed(2)}`
+}
+
+function priceRange(values: number[], fallback: string) {
+  const list = values.filter((value) => Number.isFinite(value) && value > 0)
+  if (!list.length) return fallback
+  const min = Math.min(...list)
+  const max = Math.max(...list)
+  return min === max ? `${min}` : `${min}–${max}`
 }
 
 function ledgerKind(kind: string) {
@@ -96,23 +105,42 @@ export default function CreditsPage() {
       })
   }, [params, setParams, toast])
 
+  const checkoutOrderNo = checkout?.order.orderNo
+  const checkoutStatus = checkout?.order.status
+  const mockCheckout = checkout?.mockMode
   useEffect(() => {
-    if (!checkout || checkout.order.status === 'paid') return
-    const timer = window.setInterval(() => {
-      void api<PaymentOrder>(`/credit/orders/${checkout.order.orderNo}`)
-        .then((order) => {
-          setCheckout((current) => (current ? { ...current, order } : current))
-          if (order.status === 'paid') {
-            void refreshUser()
-            void load()
-          }
-        })
-        .catch(() => undefined)
-    }, 4000)
-    return () => window.clearInterval(timer)
-  }, [checkout, load, refreshUser])
+    if (!checkoutOrderNo || (checkoutStatus !== 'pending' && (checkoutStatus !== 'expired' || mockCheckout))) return
+    const controller = new AbortController()
+    async function checkOrder() {
+      try {
+        const order = await api<PaymentOrder>(`/credit/orders/${checkoutOrderNo}`, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        setCheckout((current) => current?.order.orderNo === order.orderNo ? { ...current, order } : current)
+        if (order.status === 'paid') {
+          void refreshUser()
+          void load()
+          return
+        }
+      } catch {
+        if (controller.signal.aborted) return
+      }
+      timer = window.setTimeout(checkOrder, checkoutStatus === 'expired' ? 15000 : 4000)
+    }
+    let timer = window.setTimeout(checkOrder, checkoutStatus === 'expired' ? 15000 : 4000)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
+    }
+  }, [checkoutOrderNo, checkoutStatus, mockCheckout, load, refreshUser])
 
   const selectedPackage = packages.find((pkg) => pkg.id === selectedPackageId) || null
+  const platformModels = (config?.models || []).filter((model) => model.source !== 'custom')
+  const collectPricing = Object.values(config?.collection.platformPricing || {}).filter((value) => value > 0)
+  const collectPrice = collectPricing.length
+    ? priceRange(collectPricing, `${config?.collection.creditsPerPage ?? 10}`)
+    : `${config?.collection.creditsPerPage ?? 10}`
+  const imagePrice = priceRange(platformModels.filter((model) => model.capability === 'image').map((model) => model.credits), '12–18')
+  const videoPrice = priceRange(platformModels.filter((model) => model.capability === 'video').map((model) => model.credits), '6–54')
   const filteredOrders = useMemo(
     () => orders.filter((order) => orderFilter === 'all' || order.status === orderFilter),
     [orderFilter, orders],
@@ -234,17 +262,17 @@ export default function CreditsPage() {
             <div className="grid-4" style={{ marginBottom: 4 }}>
               <div className="card" style={{ padding: '14px 16px' }}>
                 <div className="help-text">TikHub 采集</div>
-                <strong className="tabular" style={{ fontSize: 16 }}>{config?.collection.creditsPerPage ?? 10} 积分 / 页</strong>
+                <strong className="tabular" style={{ fontSize: 16 }}>{collectPrice} 积分 / 页</strong>
                 <div className="help-text">按实际拉取页数实扣</div>
               </div>
               <div className="card" style={{ padding: '14px 16px' }}>
                 <div className="help-text">平台 AI 生图</div>
-                <strong className="tabular" style={{ fontSize: 16 }}>12–18 积分 / 张</strong>
+                <strong className="tabular" style={{ fontSize: 16 }}>{imagePrice} 积分 / 张</strong>
                 <div className="help-text">含套图 / 精修 / 重绘</div>
               </div>
               <div className="card" style={{ padding: '14px 16px' }}>
                 <div className="help-text">平台 AI 生视频</div>
-                <strong className="tabular" style={{ fontSize: 16 }}>6–54 积分 / 秒</strong>
+                <strong className="tabular" style={{ fontSize: 16 }}>{videoPrice} 积分 / 秒</strong>
                 <div className="help-text">480p / 720p / 1080p 分档计价</div>
               </div>
               <div className="card" style={{ padding: '14px 16px' }}>
@@ -434,6 +462,7 @@ export default function CreditsPage() {
                   <option value="all">全部订单状态</option>
                   <option value="pending">待支付</option>
                   <option value="paid">已支付</option>
+                  <option value="expired">已过期</option>
                   <option value="closed">已关闭</option>
                 </Select>
               ) : (
@@ -551,6 +580,10 @@ export default function CreditsPage() {
                     <div style={{ width: 58, height: 58, borderRadius: '50%', background: 'var(--success)', color: '#fff', display: 'grid', placeItems: 'center', margin: '0 auto 12px', fontSize: 28 }}>✓</div>
                     <strong>支付成功，积分已到账</strong>
                   </div>
+                ) : checkout.order.status !== 'pending' ? (
+                  <strong>{STATUS_LABELS[checkout.order.status] || checkout.order.status}</strong>
+                ) : checkout.mockMode ? (
+                  <strong>点击模拟支付按钮完成测试</strong>
                 ) : (
                   <div style={{ textAlign: 'center' }}>
                     {checkout.order.qrCodeUrl ? (
@@ -559,22 +592,8 @@ export default function CreditsPage() {
                         alt={`${CHANNEL_LABELS[checkout.order.channel]}支付二维码`}
                         style={{ width: 178, height: 178, display: 'block', margin: '0 auto 12px', borderRadius: 10, background: '#fff' }}
                       />
-                    ) : (
-                      <div
-                        style={{
-                          width: 118,
-                          height: 118,
-                          margin: '0 auto 12px',
-                          borderRadius: 12,
-                          background:
-                            'repeating-linear-gradient(0deg,#09090B 0 6px,transparent 6px 12px),repeating-linear-gradient(90deg,#09090B 0 6px,transparent 6px 12px)',
-                          opacity: 0.88,
-                        }}
-                      />
-                    )}
-                    <strong style={{ color: checkout.order.channel === 'alipay' ? '#1D4ED8' : '#047857' }}>
-                      请使用{CHANNEL_LABELS[checkout.order.channel]}扫码
-                    </strong>
+                    ) : null}
+                    <strong>{checkout.order.qrCodeUrl ? `请使用${CHANNEL_LABELS[checkout.order.channel]}扫码` : '请通过下方按钮打开收银台'}</strong>
                   </div>
                 )}
               </div>
@@ -604,6 +623,8 @@ export default function CreditsPage() {
                 <button type="button" className="btn btn-primary btn-lg" onClick={closeCheckout}>
                   完成并返回
                 </button>
+              ) : checkout.order.status !== 'pending' ? (
+                <button type="button" className="btn btn-ghost btn-lg" onClick={closeCheckout}>返回充值</button>
               ) : checkout.mockMode ? (
                 <button type="button" className="btn btn-accent btn-lg" onClick={() => void mockPay()} disabled={busy}>
                   {busy ? '正在入账…' : '模拟支付完成'}
@@ -612,11 +633,11 @@ export default function CreditsPage() {
                 <span className="help-text" style={{ textAlign: 'center' }}>
                   二维码有效期与订单一致，支付完成后自动入账。
                 </span>
-              ) : (
+              ) : checkout.order.payUrl ? (
                 <a className="btn btn-accent btn-lg" href={checkout.order.payUrl} target="_blank" rel="noreferrer">
                   打开{CHANNEL_LABELS[checkout.order.channel]}支付
                 </a>
-              )}
+              ) : <span className="help-text">暂时无法获取支付链接，请重新下单。</span>}
               <div className="help-text" style={{ textAlign: 'center' }}>
                 订单 30 分钟内有效；如已付款但余额未刷新，请稍等回调或联系管理员核销。
               </div>

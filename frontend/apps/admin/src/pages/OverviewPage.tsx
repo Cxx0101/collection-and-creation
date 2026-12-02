@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { api } from '../api'
-import { useAdmin } from '../AppContext'
 import type { AdminStats, StorageConfig, TrendPoint } from '../types'
 
 function money(cents: number) {
@@ -8,30 +7,32 @@ function money(cents: number) {
 }
 
 export default function OverviewPage() {
-  const { toast } = useAdmin()
   const [stats, setStats] = useState<AdminStats | null>(null)
   const [trend, setTrend] = useState<TrendPoint[]>([])
   const [storage, setStorage] = useState<StorageConfig[]>([])
   const [showTable, setShowTable] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [loadAttempt, setLoadAttempt] = useState(0)
 
-  const load = useCallback(async () => {
-    try {
-      const [nextStats, nextTrend, nextStorage] = await Promise.all([
-        api<AdminStats>('/admin/stats'),
-        api<TrendPoint[]>('/admin/trend'),
-        api<StorageConfig[]>('/admin/storage'),
-      ])
+  useEffect(() => {
+    const controller = new AbortController()
+    const options = { signal: controller.signal }
+    void Promise.all([
+      api<AdminStats>('/admin/stats', options),
+      api<TrendPoint[]>('/admin/trend', options),
+      api<StorageConfig[]>('/admin/storage', options),
+    ]).then(([nextStats, nextTrend, nextStorage]) => {
+      if (controller.signal.aborted) return
       setStats(nextStats)
       setTrend(nextTrend)
       setStorage(nextStorage)
-    } catch (error) {
-      toast(error instanceof Error ? error.message : '概览数据加载失败', 'error')
-    }
-  }, [toast])
-
-  useEffect(() => {
-    void load()
-  }, [load])
+    }).catch((error) => {
+      if (!controller.signal.aborted) {
+        setLoadError(error instanceof Error ? error.message : '概览数据加载失败')
+      }
+    })
+    return () => controller.abort()
+  }, [loadAttempt])
 
   const activeStorage = storage.find((item) => item.enabled)
   const paymentChannels = stats?.payments?.fyepayEnabled
@@ -39,22 +40,53 @@ export default function OverviewPage() {
     : [stats?.payments?.alipayDirectEnabled, stats?.payments?.wechatDirectEnabled].filter(Boolean).length
   const maxValue = useMemo(() => Math.max(1, ...trend.flatMap((point) => [point.rechargeCents / 100, point.consumedCredits])), [trend])
 
+  const pageHead = (
+    <div className="page-head">
+      <div>
+        <h1 className="page-title">全站运营概览与系统健康</h1>
+        <p className="page-sub">非 SaaS 统一治理视图：监控支付宝/微信充值营收、积分消费消耗与 Go Worker 异步任务运行态。</p>
+      </div>
+      <span className={`badge ${stats ? 'badge-success' : 'badge-warning'}`}>
+        {stats ? 'API 与数据库已响应' : loadError ? '概览暂不可用' : '正在检查服务状态'}
+      </span>
+    </div>
+  )
+
+  if (!stats) {
+    return (
+      <section className="view-section active">
+        {pageHead}
+        <div className="aligned-card">
+          <div className="card-body-flex">
+            {loadError ? (
+              <>
+                <p className="help-text" role="alert">{loadError}</p>
+                <div>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={() => {
+                    setLoadError('')
+                    setLoadAttempt((attempt) => attempt + 1)
+                  }}>
+                    重新加载
+                  </button>
+                </div>
+              </>
+            ) : <p className="help-text" role="status">正在加载运营统计…</p>}
+          </div>
+        </div>
+      </section>
+    )
+  }
+
   return (
     <section className="view-section active">
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">全站运营概览与系统健康</h1>
-          <p className="page-sub">非 SaaS 统一治理视图：监控支付宝/微信充值营收、积分消费消耗与 Go Worker 异步任务运行态。</p>
-        </div>
-        <span className="badge badge-success">全站服务运行正常</span>
-      </div>
+      {pageHead}
 
       <div className="grid-4">
         <div className="aligned-card">
           <div className="card-body-flex">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span className="help-text">累计已核销充值实收</span>
-              <span className="badge badge-accent">+18.4%</span>
+              <span className="badge badge-accent">{stats?.revenueChangePercent == null ? '暂无昨日对比' : `${stats.revenueChangePercent >= 0 ? '+' : ''}${stats.revenueChangePercent.toFixed(1)}% 较昨日`}</span>
             </div>
             <div className="tabular" style={{ fontSize: 30, fontWeight: 600, letterSpacing: '-0.01em', fontFamily: 'var(--font-mono)' }}>{money(stats?.revenueCents || 0)}</div>
             <div className="help-text">支付宝 / 微信在线直充通道</div>
@@ -77,17 +109,17 @@ export default function OverviewPage() {
               <span className="badge">活跃 {stats?.activeUsers || 0}</span>
             </div>
             <div className="tabular" style={{ fontSize: 30, fontWeight: 600, letterSpacing: '-0.01em', fontFamily: 'var(--font-mono)' }}>{(stats?.totalUsers || 0).toLocaleString()}</div>
-            <div className="help-text">今日新增 {stats?.todayNewUsers || 0} · 自主注册无需审核直接激活</div>
+            <div className="help-text">今日新增 {stats?.todayNewUsers || 0} · {stats?.registrationEnabled ? '公开注册已开启' : '公开注册已关闭'}</div>
           </div>
         </div>
         <div className="aligned-card">
           <div className="card-body-flex">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span className="help-text">运行中 / 待确认任务</span>
-              <span className="badge badge-dark">Worker 正常</span>
+              <span className="badge badge-dark">{stats ? `运行 ${stats.workers.running} · 排队 ${stats.workers.queued}` : '读取队列中'}</span>
             </div>
             <div className="tabular" style={{ fontSize: 30, fontWeight: 600, letterSpacing: '-0.01em', fontFamily: 'var(--font-mono)' }}>{stats?.activeJobs || 0}</div>
-            <div className="help-text">支持管理员强制取消并全额退回冻结积分</div>
+            <div className="help-text">含采集、创作及自动化 · 取消仅退回站内冻结积分</div>
           </div>
         </div>
       </div>
@@ -157,16 +189,16 @@ export default function OverviewPage() {
               <div className="switch-row">
                 <div>
                   <strong>数据库引擎</strong>
-                  <div className="help-text">MySQL 8.0（强制 utf8mb4_unicode_ci · 兼容 5.7）</div>
+                  <div className="help-text">{stats ? `MySQL ${stats.database.version}` : '正在读取数据库状态'}</div>
                 </div>
-                <span className="badge badge-success">连接池 12/64</span>
+                <span className="badge badge-success">{stats ? `连接池 ${stats.database.inUse}/${stats.database.maxOpen || '不限'}` : '检测中'}</span>
               </div>
               <div className="switch-row">
                 <div>
                   <strong>MySQL + Go Worker 异步任务</strong>
-                  <div className="help-text">每 2 秒可靠认领 · 创作双并发 · 失败自动退分</div>
+                  <div className="help-text">{stats ? `待确认 ${stats.workers.waiting} · 启用定时计划 ${stats.workers.activeSchedules}` : '每 2 秒认领任务，创作双并发'}</div>
                 </div>
-                <span className="badge badge-success">0 积压</span>
+                <span className="badge badge-success">{stats ? `${stats.workers.queued} 排队` : '检测中'}</span>
               </div>
               <div className="switch-row">
                 <div>

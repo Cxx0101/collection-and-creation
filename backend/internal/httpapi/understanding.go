@@ -28,7 +28,7 @@ func (s *Server) runUnderstanding(
 	if strings.TrimSpace(modelSource) == "" {
 		modelSource = "platform"
 	}
-	model, custom, err := s.resolveStudioModel(userID, modelSource, modelID, "article")
+	model, custom, _, err := s.resolveStudioModel(userID, modelSource, modelID, "article")
 	if err != nil {
 		return "", 0, "", err
 	}

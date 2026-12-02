@@ -1,179 +1,250 @@
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import { ArrowRightIcon, SearchIcon } from '../icons'
-import { ProofSheet } from '../ProofSheet'
 import { Select } from '../Select'
 
-const PROOF_ITEMS = [
-  {
-    src: '/pod-demos/product-retouch-after.png',
-    alt: '不锈钢保温杯棚拍精修样张',
-    label: '商品精修',
-    meta: '棚拍 / 去杂光',
-  },
-  {
-    src: '/pod-demos/apparel-set-after.jpg',
-    alt: 'POD 服装模特上身套图样张',
-    label: '服装套图',
-    meta: 'POD / 模特上身',
-  },
-  {
-    src: '/pod-demos/scene-variation-after.jpg',
-    alt: '冷萃咖啡礼盒场景裂变样张',
-    label: '场景裂变',
-    meta: '冷萃礼盒 / 多场景',
-  },
+const QUICK_STARTS = [
+  { label: '视频复刻', value: 'clone-video', placeholder: '粘贴视频的分享链接或口令', inputLabel: '视频分享链接' },
+  { label: '图文复刻', value: 'clone-photo', placeholder: '粘贴图文的分享链接或口令', inputLabel: '图文分享链接' },
+  { label: 'AI 生图', value: 'studio-image', placeholder: '描述商品、场景或想要的画面', inputLabel: '生图提示词' },
+  { label: 'POD 套图', value: 'studio-pod', placeholder: '描述服装和想要的展示方式', inputLabel: '套图提示词' },
+  { label: '关键词采集', value: 'collect', placeholder: '输入商品或选题关键词', inputLabel: '采集关键词' },
+] as const
+
+type QuickStartMode = (typeof QUICK_STARTS)[number]['value']
+
+const QUICK_EXAMPLES: Array<{ label: string; mode: QuickStartMode; text: string }> = [
+  { label: '商品棚拍', mode: 'studio-image', text: '米白保温杯商品主图，暖色棚拍台面，自然斜光，突出杯身材质。' },
+  { label: '服装套图', mode: 'studio-pod', text: '短款水洗牛仔夹克，在浅暖灰背景中展示模特正面、背面与细节。' },
+  { label: '选题采集', mode: 'collect', text: '户外保温杯' },
 ]
 
-const WORKFLOWS: Array<{
-  index: string
-  title: string
-  desc: string
-  meta: string
-  action: string
-  to: string
-  state?: { tab: string }
-}> = [
+const MARKETING_APPS = [
   {
-    index: '01',
-    title: '采集爆款',
-    desc: '按关键词采集抖音、小红书、TikTok，封面与互动数据一并归档。',
-    meta: '10 积分/页 · 最多 30 页',
-    action: '打开采集',
-    to: '/collect',
-  },
-  {
-    index: '02',
-    title: '生成商品图',
-    desc: '生图、场景与姿势裂变、POD 套图、局部重绘都在同一个工坊完成。',
-    meta: '12 积分起 · 支持 ZIP',
-    action: '进入工坊',
-    to: '/studio',
-  },
-  {
-    index: '03',
-    title: '复刻爆款',
-    desc: '拆解视频或图文的分镜、节奏与版式，再换成自己的商品重新生成。',
-    meta: '视频 / 图文双模式',
-    action: '开始复刻',
+    title: '广告营销爆款复刻',
+    cover: '/plaza/marketing-ad-remake.webp',
     to: '/clone',
   },
   {
-    index: '04',
-    title: '批量生产',
-    desc: '把采集、选品、出图、出片和文章串联为定时工作流，减少重复操作。',
-    meta: 'DAG 工作流 · 产物入资产库',
-    action: '管理计划',
-    to: '/library',
-    state: { tab: 'workflows' },
+    title: '爆款图文复刻',
+    cover: '/plaza/marketing-photo-remake.webp',
+    to: '/clone',
+    state: { mode: 'photo' },
+  },
+  {
+    title: '产品图视频生成器',
+    cover: '/plaza/marketing-product-video.webp',
+    to: '/studio',
+    state: { tool: 'product' },
+  },
+  {
+    title: '电商主图生成器',
+    cover: '/plaza/marketing-product-image.webp',
+    to: '/studio',
+    state: { tool: 'image' },
+  },
+  {
+    title: '爆款图案裂变',
+    cover: '/plaza/marketing-image-variations.webp?v=cartoon-pattern',
+    to: '/studio',
+    state: { tool: 'image_variation' },
+  },
+  {
+    title: '印花图案提取',
+    cover: '/plaza/marketing-print-extract.webp',
+    to: '/studio',
+    state: { tool: 'print_extract' },
+  },
+  {
+    title: '场景图裂变器',
+    cover: '/plaza/marketing-scene-variations.webp',
+    to: '/studio',
+    state: { tool: 'scene_variation' },
+  },
+  {
+    title: '产品套图生成器',
+    cover: '/plaza/marketing-product-set.webp?v=garment-set',
+    to: '/studio',
+    state: { tool: 'apparel_set' },
   },
 ]
+
+const WORKFLOW_POSTER = '/plaza/workflow-preview.webp'
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
+
+function PlazaWorkflowPreview() {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia(REDUCED_MOTION_QUERY).matches)
+  const [videoFailed, setVideoFailed] = useState(false)
+  const [playing, setPlaying] = useState(false)
+  const showVideo = !reducedMotion && !videoFailed
+
+  useEffect(() => {
+    const preference = window.matchMedia(REDUCED_MOTION_QUERY)
+    const updatePreference = () => {
+      setReducedMotion(preference.matches)
+      if (preference.matches) setPlaying(false)
+    }
+    preference.addEventListener('change', updatePreference)
+    updatePreference()
+    return () => preference.removeEventListener('change', updatePreference)
+  }, [])
+
+  const togglePlayback = () => {
+    const video = videoRef.current
+    if (!video) return
+    if (video.paused) void video.play().catch(() => setPlaying(false))
+    else video.pause()
+  }
+
+  return (
+    <figure className="plaza-feature">
+      {showVideo ? (
+        <video
+          ref={videoRef}
+          className="plaza-feature-media"
+          src="/plaza/workflow-preview.mp4"
+          poster={WORKFLOW_POSTER}
+          width={1200}
+          height={800}
+          autoPlay
+          muted
+          loop
+          playsInline
+          aria-label="演示如何采集素材、拆解复刻并生成作品"
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onError={() => setVideoFailed(true)}
+        />
+      ) : (
+        <img className="plaza-feature-media" src={WORKFLOW_POSTER} alt="以户外双肩包为例的创作流程演示封面" width={1200} height={800} />
+      )}
+      <figcaption className="plaza-feature-caption">
+        <div className="plaza-feature-copy">
+          <strong>创作流程演示</strong>
+          <span>采集、复刻与生成</span>
+        </div>
+        <div className="plaza-feature-actions">
+          {showVideo ? (
+            <button
+              type="button"
+              className="plaza-playback"
+              aria-label={playing ? '暂停流程演示' : '播放流程演示'}
+              onClick={togglePlayback}
+            >
+              <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                <path d={playing ? 'M4 3h2.5v10H4zm5.5 0H12v10H9.5z' : 'M5 3v10l7.5-5z'} />
+              </svg>
+            </button>
+          ) : null}
+          <Link to="/library?tab=workflows" className="plaza-text-link">
+            打开自动化流水线
+            <ArrowRightIcon size={15} />
+          </Link>
+        </div>
+      </figcaption>
+    </figure>
+  )
+}
 
 export default function HomePage() {
   const navigate = useNavigate()
   const [value, setValue] = useState('')
-  const [mode, setMode] = useState('clone-video')
+  const [mode, setMode] = useState<QuickStartMode>('clone-video')
+  const inputRef = useRef<HTMLInputElement>(null)
+  const selectedMode = QUICK_STARTS.find((item) => item.value === mode) ?? QUICK_STARTS[0]
 
   const launch = () => {
+    const text = value.trim()
     if (mode === 'clone-video' || mode === 'clone-photo') {
-      navigate('/clone', { state: { mode: mode === 'clone-photo' ? 'photo' : 'video', sourceUrl: value } })
+      navigate('/clone', { state: { mode: mode === 'clone-photo' ? 'photo' : 'video', sourceUrl: text } })
     } else if (mode === 'studio-image') {
-      navigate('/studio', { state: { tool: 'image', prompt: value } })
+      navigate('/studio', { state: { tool: 'image', prompt: text } })
     } else if (mode === 'studio-pod') {
-      navigate('/studio', { state: { tool: 'apparel_set', prompt: value } })
+      navigate('/studio', { state: { tool: 'apparel_set', prompt: text } })
     } else {
-      navigate('/collect', { state: { keyword: value } })
+      navigate('/collect', { state: { keyword: text } })
     }
   }
 
   return (
-    <section id="view-home" className="view-section active home-view" aria-label="灵感广场">
-      <div className="home-hero">
-        <div className="home-hero-copy">
-          <div className="home-kicker">
-            <span className="home-kicker-mark" aria-hidden="true" />
-            采集 / 生成 / 复刻
-          </div>
-          <h1>把爆款素材做成可上架的商品图与视频</h1>
-          <p className="home-lede">粘贴链接或描述商品，采集参考、生成套图，再把成果统一归档到个人资产库。</p>
+    <section id="view-home" className="view-section active plaza-page" aria-labelledby="plaza-title">
+      <div className="plaza-hero">
+        <div className="plaza-hero-copy">
+          <p className="plaza-eyebrow">创作广场</p>
+          <h1 id="plaza-title">从灵感到成片</h1>
+          <p className="plaza-lede">
+            输入商品描述、采集关键词，或粘贴参考作品的分享链接。
+          </p>
 
-          <div className="composer-bar home-composer">
-            <SearchIcon size={18} />
-            <input
-              type="text"
-              value={value}
-              onChange={(event) => setValue(event.target.value)}
-              placeholder="粘贴链接或描述商品，例如：不锈钢保温杯多角度主图"
-              onKeyDown={(event) => event.key === 'Enter' && launch()}
-            />
-            <Select className="select composer-mode-select" value={mode} onChange={(event) => setMode(event.target.value)}>
-              <option value="clone-video">视频复刻</option>
-              <option value="clone-photo">图文复刻</option>
-              <option value="studio-image">AI 生图</option>
-              <option value="studio-pod">POD 套图</option>
-              <option value="collect">按关键词采集</option>
-            </Select>
-            <button type="button" className="btn btn-accent" onClick={launch}>
-              开始处理
-            </button>
-          </div>
+          <form
+            className="plaza-composer"
+            onSubmit={(event) => {
+              event.preventDefault()
+              launch()
+            }}
+          >
+            <div className="plaza-input-row">
+              <SearchIcon size={18} />
+              <input
+                ref={inputRef}
+                type="text"
+                value={value}
+                onChange={(event) => setValue(event.target.value)}
+                placeholder={selectedMode.placeholder}
+                aria-label={selectedMode.inputLabel}
+              />
+            </div>
+            <div className="plaza-composer-actions">
+              <Select
+                className="plaza-mode-select"
+                value={mode}
+                onChange={(event) => setMode(event.target.value as QuickStartMode)}
+                aria-label="选择创作方式"
+              >
+                {QUICK_STARTS.map((item) => (
+                  <option key={item.value} value={item.value}>{item.label}</option>
+                ))}
+              </Select>
+              <button type="submit" className="btn btn-primary plaza-submit">
+                开始创作
+                <ArrowRightIcon size={16} />
+              </button>
+            </div>
+          </form>
 
-          <div className="chip-row home-quick-row">
-            <span className="home-quick-label">常用：</span>
-            {[
-              ['抖音 15s 护肤精华分镜', 'https://v.douyin.com/iY8k9P2a/', 'clone-video'],
-              ['POD 服装 6-9 张套图', '日系户外防晒冰丝防晒衣模特穿搭套图', 'studio-pod'],
-              ['采集小红书冷萃咖啡', '夏日冷萃咖啡冰杯爆款', 'collect'],
-              ['商品精修出图', '都市极简香薰蜡烛电商主图精修', 'studio-image'],
-            ].map(([label, nextValue, nextMode]) => (
+          <div className="plaza-quick-row">
+            <span>试试示例</span>
+            {QUICK_EXAMPLES.map((example) => (
               <button
-                key={label}
+                key={example.mode}
                 type="button"
-                className="chip"
+                className="plaza-quick-link"
                 onClick={() => {
-                  setValue(nextValue)
-                  setMode(nextMode)
+                  setMode(example.mode)
+                  setValue(example.text)
+                  inputRef.current?.focus()
                 }}
               >
-                {label}
+                {example.label}
               </button>
             ))}
           </div>
-
-          <div className="home-hero-note">平台接口与自有模型可在设置中切换，产物按账号隔离保存。</div>
         </div>
 
-        <ProofSheet items={PROOF_ITEMS} label="近期产物" />
+        <PlazaWorkflowPreview />
       </div>
 
-      <section className="workflow-section" aria-labelledby="workflow-heading">
-        <div className="workflow-head">
-          <div>
-            <h2 id="workflow-heading">工作流</h2>
-            <p>按任务顺序进入对应工具，已有产物继续沉淀到资产库。</p>
-          </div>
-          <span className="proof-sheet-count tabular">04 STEPS</span>
-        </div>
-
-        <div className="workflow-list">
-          {WORKFLOWS.map((workflow) => (
-            <button
-              type="button"
-              className="workflow-row"
-              key={workflow.index}
-              onClick={() => navigate(workflow.to, workflow.state ? { state: workflow.state } : undefined)}
-            >
-              <span className="workflow-index tabular">{workflow.index}</span>
-              <span className="workflow-copy">
-                <strong>{workflow.title}</strong>
-                <span>{workflow.desc}</span>
+      <section className="plaza-section" aria-labelledby="plaza-tools-heading">
+        <h2 id="plaza-tools-heading">营销应用</h2>
+        <div className="plaza-tool-grid">
+          {MARKETING_APPS.map((app) => (
+            <Link key={app.title} to={app.to} state={app.state} className="plaza-tool-card">
+              <span className="plaza-tool-media">
+                <img className="plaza-tool-cover" src={app.cover} alt="" width={768} height={432} loading="lazy" decoding="async" />
               </span>
-              <span className="workflow-meta">{workflow.meta}</span>
-              <span className="workflow-action">
-                {workflow.action}
-                <ArrowRightIcon size={15} />
-              </span>
-            </button>
+              <span className="plaza-tool-title">{app.title}</span>
+            </Link>
           ))}
         </div>
       </section>

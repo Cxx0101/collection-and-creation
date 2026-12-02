@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>创作广场 · 从参考到成片</title>
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+  <style>
+    :root {
+      --paper: #f6f0e8;
+      --panel: #fffaf3;
+      --ink: #28211d;
+      --muted: #625650;
+      --line: #d8c9bf;
+      --wine: #783e44;
+      --rose: #e8d1cb;
+      --forest: #34463c;
+    }
+
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; }
+    body { background: var(--paper); font-family: system-ui, sans-serif; }
+    svg { display: block; }
+
+    #plaza-hero {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      color: var(--ink);
+      background: var(--paper);
+    }
+
+    .chrome, .steps { position: absolute; left: 58px; right: 58px; z-index: 3; }
+    .chrome {
+      top: 44px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      height: 72px;
+      padding-bottom: 22px;
+      border-bottom: 1px solid var(--line);
+      font-size: 26px;
+      font-weight: 650;
+    }
+    .mark {
+      display: grid;
+      width: 46px;
+      height: 46px;
+      place-items: center;
+      border-radius: 11px;
+      color: var(--panel);
+      background: var(--wine);
+    }
+
+    .phase { position: absolute; inset: 117px 0 111px; }
+    .phase-panel {
+      display: grid;
+      grid-template-columns: 308px minmax(0, 1fr);
+      align-items: center;
+      gap: 36px;
+      width: 100%;
+      height: 100%;
+      padding: 0 58px;
+      background: var(--paper);
+    }
+    .phase:not(#collect) .phase-panel { opacity: 0; }
+    .phase-copy { padding-bottom: 20px; }
+    .phase-index { color: var(--wine); font-size: 26px; font-weight: 700; }
+    .phase-copy h1 { margin: 16px 0; font-size: 72px; line-height: 1.13; letter-spacing: -.035em; }
+    .phase-copy p { margin: 0; color: var(--muted); font-size: 26px; line-height: 1.55; }
+    .phase-copy p span { display: block; }
+
+    .stage {
+      min-width: 0;
+      height: 430px;
+      padding: 24px;
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      background: var(--panel);
+      box-shadow: 0 16px 28px rgba(40, 33, 29, .065);
+    }
+    .stage-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .stage-title { display: flex; align-items: center; gap: 10px; font-size: 25px; font-weight: 700; }
+    .stage-title svg { color: var(--wine); }
+    .stage-note { color: var(--muted); font-size: 21px; white-space: nowrap; }
+
+    .query {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 51px;
+      margin-top: 16px;
+      padding: 0 14px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      font-size: 23px;
+    }
+    .query svg { color: var(--wine); }
+    .matches, .shots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+    .matches { margin-top: 13px; }
+    .shots { margin-top: 24px; }
+    .tile {
+      position: relative;
+      min-width: 0;
+      padding: 7px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--panel);
+    }
+    .tile-media {
+      position: relative;
+      display: grid;
+      height: 145px;
+      place-items: center;
+      overflow: hidden;
+      border-radius: 7px;
+      background: var(--rose);
+    }
+    .tile-media svg { width: 100%; height: 100%; }
+    .tile p { margin: 7px 4px 3px; font-size: 19px; font-weight: 650; }
+    .selected { position: absolute; inset: 0; border: 3px solid var(--wine); border-radius: 12px; opacity: 0; }
+    .selected svg { position: absolute; top: 11px; right: 11px; color: var(--panel); background: var(--wine); border-radius: 50%; }
+
+    .shots .tile-media { height: 185px; background: #efe4db; }
+    .shots .tile p { margin-top: 10px; }
+    .shot-number {
+      position: absolute;
+      top: 9px;
+      left: 9px;
+      padding: 3px 8px;
+      border-radius: 5px;
+      color: var(--panel);
+      background: var(--forest);
+      font-size: 17px;
+      font-weight: 650;
+      font-variant-numeric: tabular-nums;
+    }
+    .shot-line {
+      height: 6px;
+      margin: 7px 4px 5px;
+      border-radius: 5px;
+      background: var(--line);
+    }
+    .scan { height: 4px; margin-top: 18px; border-radius: 3px; background: var(--rose); }
+    .scan > div { width: 100%; height: 100%; border-radius: inherit; background: var(--wine); transform-origin: left center; }
+
+    .outputs { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 18px; }
+    .outputs .tile-media { height: 214px; }
+    .saved { display: flex; align-items: center; gap: 7px; margin-top: 16px; color: var(--forest); font-size: 21px; font-weight: 650; }
+    .play { position: absolute; right: 12px; bottom: 12px; color: var(--panel); filter: drop-shadow(0 1px 3px #28211d66); }
+    .play svg { width: 42px; height: 42px; }
+
+    .steps {
+      bottom: 43px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 22px;
+    }
+    .step { position: relative; padding-top: 13px; color: var(--muted); font-size: 22px; font-weight: 650; }
+    .step::before, .step-line {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 0;
+      height: 4px;
+      border-radius: 4px;
+    }
+    .step::before { content: ""; background: var(--line); }
+    .step-line { background: var(--wine); opacity: 0; }
+    .step-collect { color: var(--wine); }
+    .step-collect .step-line { opacity: 1; }
+  </style>
+</head>
+<body>
+  <main id="plaza-hero" data-composition-id="plaza-hero" data-start="0" data-duration="9" data-width="1200" data-height="800">
+    <svg width="0" height="0" aria-hidden="true">
+      <defs>
+        <symbol id="icon-grid" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-width="1.7">
+            <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+          </g>
+        </symbol>
+        <symbol id="icon-search" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/>
+          </g>
+        </symbol>
+        <symbol id="icon-clone" viewBox="0 0 24 24">
+          <g fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 5V4H6a2 2 0 0 0-2 2v10h1"/>
+          </g>
+        </symbol>
+        <symbol id="icon-spark" viewBox="0 0 24 24">
+          <path d="M12 2c.9 6 4 9.1 10 10-6 .9-9.1 4-10 10-.9-6-4-9.1-10-10 6-.9 9.1-4 10-10Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
+        </symbol>
+        <symbol id="icon-check" viewBox="0 0 24 24">
+          <path d="m6.5 12 3.7 3.7L18 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </symbol>
+        <symbol id="icon-folder" viewBox="0 0 24 24">
+          <path d="M3 6h7l2 2h9v11H3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+        </symbol>
+        <symbol id="icon-play" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="11" fill="#28211d"/>
+          <path d="m10 7.8 6 4.2-6 4.2z" fill="currentColor"/>
+        </symbol>
+        <symbol id="backpack" viewBox="0 0 140 160">
+          <path d="M54 29V20c0-7 5-12 12-12h8c7 0 12 5 12 12v9" fill="none" stroke="#4a3430" stroke-width="7"/>
+          <path d="M37 38c-12 1-21 8-23 21l-6 65c-1 8 7 13 15 11l9-3 15-82zm66 0c12 1 21 8 23 21l6 65c1 8-7 13-15 11l-9-3-15-82z" fill="#4a3430"/>
+          <path d="M39 31Q70 17 101 31c10 6 14 15 15 26l6 73c1 13-9 20-20 20H38c-11 0-21-7-20-20l6-73c1-11 5-20 15-26Z" fill="currentColor"/>
+          <path d="M39 31Q70 17 101 31c10 6 14 15 15 26l2 27Q70 99 22 84l2-27c1-11 5-20 15-26Z" fill="#fff3dc" opacity=".18"/>
+          <path d="M24 57q46-21 92 0m-83 69v-18q0-9 9-9h56q9 0 9 9v18q0 9-9 9H42q-9 0-9-9Z" fill="none" stroke="#3e2827" stroke-opacity=".62" stroke-width="2.5"/>
+          <path d="M40 117h60m-49 0v5" fill="none" stroke="#f8dac1" stroke-opacity=".68" stroke-width="2.5" stroke-linecap="round"/>
+          <rect x="57" y="65" width="26" height="17" rx="3" fill="#f2debe"/>
+          <path d="m62 76 6-6 4 4 3-2 4 4Z" fill="#6d4a39"/>
+        </symbol>
+        <symbol id="landscape" viewBox="0 0 240 170">
+          <rect width="240" height="170" fill="#d7ddc9"/>
+          <circle cx="181" cy="46" r="24" fill="#f7e5bc"/>
+          <path d="M0 114 67 39l51 60 34-35 88 86H0Z" fill="#95a58f"/>
+          <path d="M0 135 48 89l33 38 27-18 29 34 43-30 60 30v27H0Z" fill="#647c69"/>
+          <path d="M0 153q49-37 105-17t135-11v45H0Z" fill="#b4a580"/>
+        </symbol>
+      </defs>
+    </svg>
+
+    <header class="chrome">
+      <span class="mark"><svg width="24" height="24"><use href="#icon-grid"/></svg></span>
+      <span>创作流程</span>
+    </header>
+
+    <section class="clip phase" id="collect" data-start="0" data-duration="9" data-track-index="0">
+      <div class="phase-panel">
+        <div class="phase-copy">
+          <span class="phase-index">01</span>
+          <h1>采集参考</h1>
+          <p><span>关键词搜索</span><span>整理优质素材</span></p>
+        </div>
+        <div class="stage">
+          <div class="stage-top">
+            <span class="stage-title"><svg width="27" height="27"><use href="#icon-search"/></svg>素材采集</span>
+            <span class="stage-note">图文 / 视频</span>
+          </div>
+          <div class="query"><svg width="24" height="24"><use href="#icon-search"/></svg><span>户外双肩包</span></div>
+          <div class="matches">
+            <div class="tile">
+              <div class="tile-media" data-layout-allow-overflow>
+                <svg viewBox="0 0 240 170" preserveAspectRatio="xMidYMid slice"><use href="#landscape"/><use href="#backpack" x="80" y="39" width="76" height="107" style="color:#944f51"/></svg>
+              </div>
+              <p>户外穿搭</p>
+            </div>
+            <div class="tile">
+              <div class="tile-media" data-layout-allow-overflow>
+                <svg viewBox="0 0 240 170" preserveAspectRatio="xMidYMid slice">
+                  <rect width="240" height="170" fill="#e9d6bd"/>
+                  <path d="M0 139h240v31H0z" fill="#d2b595"/>
+                  <ellipse cx="121" cy="140" rx="52" ry="7" fill="#9d765e" opacity=".4"/>
+                  <use href="#backpack" x="64" y="12" width="112" height="131" style="color:#934d52"/>
+                </svg>
+              </div>
+              <p>商品开箱</p>
+              <div class="selected"><svg width="32" height="32"><use href="#icon-check"/></svg></div>
+            </div>
+            <div class="tile">
+              <div class="tile-media" data-layout-allow-overflow>
+                <svg viewBox="0 0 240 170" preserveAspectRatio="xMidYMid slice">
+                  <rect width="240" height="170" fill="#d9b4a4"/>
+                  <g transform="rotate(-16 120 88)"><use href="#backpack" x="31" y="12" width="182" height="195" style="color:#8c4148"/></g>
+                </svg>
+              </div>
+              <p>材质细节</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="clip phase" id="analyze" data-start="2.63" data-duration="3.52" data-track-index="1">
+      <div class="phase-panel">
+        <div class="phase-copy">
+          <span class="phase-index">02</span>
+          <h1>拆解复刻</h1>
+          <p><span>拆解图文结构</span><span>提取视频分镜</span></p>
+        </div>
+        <div class="stage">
+          <div class="stage-top">
+            <span class="stage-title"><svg width="27" height="27"><use href="#icon-clone"/></svg>原片分镜</span>
+            <span class="stage-note">3 个镜头</span>
+          </div>
+          <div class="shots">
+            <div class="tile">
+              <div class="tile-media" data-layout-allow-overflow>
+                <svg viewBox="0 0 200 200" preserveAspectRatio="xMidYMid slice">
+                  <rect width="200" height="200" fill="#e7d2bd"/>
+                  <use href="#backpack" x="44" y="32" width="112" height="136" style="color:#934d52"/>
+                </svg>
+                <span class="shot-number">01</span>
+              </div>
+              <p>全景</p><div class="shot-line"></div>
+            </div>
+            <div class="tile">
+              <div class="tile-media" data-layout-allow-overflow>
+                <svg viewBox="0 0 200 200" preserveAspectRatio="xMidYMid slice">
+                  <rect width="200" height="200" fill="#d9b4a4"/>
+                  <use href="#backpack" x="-75" y="-98" width="347" height="385" style="color:#8c4148"/>
+                </svg>
+                <span class="shot-number">02</span>
+              </div>
+              <p>特写</p><div class="shot-line"></div>
+            </div>
+            <div class="tile">
+              <div class="tile-media" data-layout-allow-overflow>
+                <svg viewBox="0 0 200 200" preserveAspectRatio="xMidYMid slice">
+                  <use href="#landscape" x="-42" width="288" height="200"/>
+                  <use href="#backpack" x="64" y="70" width="86" height="99" style="color:#88494d"/>
+                </svg>
+                <span class="shot-number">03</span>
+              </div>
+              <p>场景</p><div class="shot-line"></div>
+            </div>
+          </div>
+          <div class="scan"><div></div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="clip phase" id="create" data-start="5.58" data-duration="3.42" data-track-index="2">
+      <div class="phase-panel">
+        <div class="phase-copy">
+          <span class="phase-index">03</span>
+          <h1>创作成片</h1>
+          <p><span>生成商品图与短视频</span><span>归档到个人资产库</span></p>
+        </div>
+        <div class="stage">
+          <div class="stage-top">
+            <span class="stage-title"><svg width="27" height="27"><use href="#icon-spark"/></svg>作品预览</span>
+            <span class="stage-note">图片 / 视频</span>
+          </div>
+          <div class="outputs">
+            <div class="tile">
+              <div class="tile-media" data-layout-allow-overflow>
+                <svg viewBox="0 0 280 228" preserveAspectRatio="xMidYMid slice">
+                  <rect width="280" height="228" fill="#eacbc0"/>
+                  <circle cx="141" cy="104" r="73" fill="#f4dfcf"/>
+                  <path d="M0 174h280v54H0z" fill="#d2ab94"/>
+                  <ellipse cx="139" cy="191" rx="75" ry="11" fill="#865b4f" opacity=".33"/>
+                  <use href="#backpack" x="70" y="30" width="140" height="164" style="color:#783e44"/>
+                </svg>
+              </div>
+              <p>商品主图</p>
+            </div>
+            <div class="tile">
+              <div class="tile-media" data-layout-allow-overflow>
+                <svg viewBox="0 0 280 228" preserveAspectRatio="xMidYMid slice">
+                  <use href="#landscape" x="-25" width="330" height="228"/>
+                  <ellipse cx="133" cy="177" rx="56" ry="9" fill="#5f6149" opacity=".45"/>
+                  <use href="#backpack" x="83" y="57" width="104" height="123" style="color:#783e44"/>
+                </svg>
+                <span class="play"><svg><use href="#icon-play"/></svg></span>
+              </div>
+              <p>商品短片</p>
+            </div>
+          </div>
+          <div class="saved"><svg width="25" height="25"><use href="#icon-folder"/></svg>已归档</div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="steps">
+      <div class="step step-collect"><span class="step-line"></span>采集参考</div>
+      <div class="step step-analyze"><span class="step-line"></span>拆解复刻</div>
+      <div class="step step-create"><span class="step-line"></span>创作成片</div>
+    </footer>
+  </main>
+
+  <script>
+    const timeline = gsap.timeline({ paused: true });
+
+    timeline
+      .to('#collect .selected', { opacity: 1, duration: .28, ease: 'power2.out' }, 1.15)
+      .to('#collect .selected', { opacity: 0, duration: .22, ease: 'power2.inOut' }, 2.54)
+      .to('#collect .phase-panel', { autoAlpha: 0, duration: .18, ease: 'sine.inOut' }, 2.48)
+      .to('#analyze .phase-panel', { autoAlpha: 1, duration: .24, ease: 'sine.inOut' }, 2.65)
+      .from('#analyze .phase-copy', { x: 18, duration: .42, ease: 'power2.out' }, 2.65)
+      .from('#analyze .tile', { y: 15, opacity: .48, duration: .42, stagger: .10, ease: 'power2.out' }, 2.8)
+      .from('#analyze .scan > div', { scaleX: 0, duration: 1.28, ease: 'power1.inOut' }, 3.23)
+      .to('#analyze .phase-panel', { autoAlpha: 0, duration: .18, ease: 'sine.inOut' }, 5.42)
+      .to('#create .phase-panel', { autoAlpha: 1, duration: .24, ease: 'sine.inOut' }, 5.6)
+      .from('#create .phase-copy', { x: 18, duration: .42, ease: 'power2.out' }, 5.6)
+      .from('#create .tile', { y: 15, opacity: .48, duration: .44, stagger: .12, ease: 'power2.out' }, 5.77)
+      .from('#create .saved', { x: -10, opacity: 0, duration: .38, ease: 'power2.out' }, 6.62)
+      .to('#create .phase-panel', { autoAlpha: 0, duration: .16, ease: 'sine.inOut' }, 8.58)
+      .to('#collect .phase-panel', { autoAlpha: 1, duration: .20, ease: 'sine.inOut' }, 8.75);
+
+    const steps = [
+      ['.step-collect', '.step-analyze', 2.72],
+      ['.step-analyze', '.step-create', 5.67],
+      ['.step-create', '.step-collect', 8.71],
+    ];
+    for (const [previous, next, start] of steps) {
+      timeline
+        .to(`${previous} .step-line`, { opacity: 0, duration: .22 }, start)
+        .to(previous, { color: '#625650', duration: .22 }, start)
+        .to(`${next} .step-line`, { opacity: 1, duration: .22 }, start)
+        .to(next, { color: '#783e44', duration: .22 }, start);
+    }
+
+    window.__timelines = window.__timelines || {};
+    window.__timelines['plaza-hero'] = timeline;
+  </script>
+</body>
+</html>

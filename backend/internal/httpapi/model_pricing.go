@@ -40,3 +40,18 @@ func studioResolution(params map[string]interface{}) string {
 	value, _ := params["resolution"].(string)
 	return strings.TrimSpace(value)
 }
+
+func studioGenerationCredits(model *models.ProviderModel, tool, resolution string, count, duration int) int64 {
+	unit := modelUnitCredits(model, resolution)
+	if model == nil {
+		return 0
+	}
+	switch {
+	case model.Unit == "秒" || tool == "video" || tool == "product":
+		return unit * int64(duration)
+	case model.Unit == "次" || tool == "article":
+		return unit
+	default:
+		return unit * int64(count)
+	}
+}

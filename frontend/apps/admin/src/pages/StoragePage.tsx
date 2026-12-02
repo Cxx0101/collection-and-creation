@@ -90,6 +90,8 @@ export default function StoragePage() {
 
   const save = async () => {
     if (!form.endpoint.trim() || !form.bucket.trim()) return toast('Endpoint 与 Bucket 不能为空', 'error')
+    const hasSecret = Boolean(form.secretKey.trim()) || Boolean(configs.find((item) => item.provider === selected)?.hasSecretKey)
+    if (!form.accessKey.trim() || !hasSecret) return toast('启用存储前必须填写 AccessKey 与 SecretKey', 'error')
     setBusy(true)
     try {
       await put('/admin/storage', { ...form, enabled: true })

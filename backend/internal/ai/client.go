@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"sparkstudio/backend/internal/egress"
 )
 
 const maxMediaSize = 80 << 20
@@ -42,6 +44,7 @@ type ImageRequest struct {
 	Prompt     string
 	Size       string
 	References []Reference
+	Mask       []byte
 }
 
 type ImageResult struct {
@@ -60,13 +63,14 @@ type TextOptions struct {
 }
 
 type VideoRequest struct {
-	OmniReference bool
-	Prompt        string
-	Duration      int
-	Ratio         string
-	Resolution    string
-	Audio         bool
-	References    []Reference
+	OmniReference         bool
+	InlineImageReferences bool
+	Prompt                string
+	Duration              int
+	Ratio                 string
+	Resolution            string
+	Audio                 bool
+	References            []Reference
 }
 
 type VideoTask struct {
@@ -80,6 +84,9 @@ type VideoStatus struct {
 }
 
 func GenerateImage(ctx context.Context, provider Provider, req ImageRequest) (ImageResult, error) {
+	if len(req.Mask) > 0 && !ProtocolSupportsMask(provider.Protocol) {
+		return ImageResult{}, fmt.Errorf("供应商协议 %s 不支持遮罩局部编辑", provider.Protocol)
+	}
 	switch normalizeProtocol(provider.Protocol) {
 	case "ark":
 		return generateArkImage(ctx, provider, req)
@@ -136,6 +143,9 @@ func PollVideo(ctx context.Context, provider Provider, task VideoTask) (VideoSta
 }
 
 func Download(ctx context.Context, rawURL string) ([]byte, string, error) {
+	if err := egress.ValidateURL(rawURL); err != nil {
+		return nil, "", fmt.Errorf("模型返回的下载地址无效：%w", err)
+	}
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
 		return nil, "", errors.New("模型返回的下载地址无效")
@@ -144,7 +154,7 @@ func Download(ctx context.Context, rawURL string) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	resp, err := (&http.Client{Timeout: 3 * time.Minute}).Do(req)
+	resp, err := egress.MediaClient(3 * time.Minute).Do(req)
 	if err != nil {
 		return nil, "", err
 	}
@@ -188,6 +198,15 @@ func generateArkImage(ctx context.Context, provider Provider, req ImageRequest) 
 	}
 	first, _ := items[0].(map[string]interface{})
 	return imageFromPayload(ctx, first)
+}
+
+func ProtocolSupportsMask(protocol string) bool {
+	switch normalizeProtocol(protocol) {
+	case "openai", "custom", "deepseek", "glm", "aliyun", "qwen", "minimax", "kling", "midjourney":
+		return true
+	default:
+		return false
+	}
 }
 
 func generateGoogleImage(ctx context.Context, provider Provider, req ImageRequest) (ImageResult, error) {
@@ -289,6 +308,15 @@ func generateOpenAIImage(ctx context.Context, provider Provider, req ImageReques
 			return ImageResult{}, err
 		}
 	}
+	if len(req.Mask) > 0 {
+		part, err := writer.CreateFormFile("mask", "mask.png")
+		if err != nil {
+			return ImageResult{}, err
+		}
+		if _, err := part.Write(req.Mask); err != nil {
+			return ImageResult{}, err
+		}
+	}
 	_ = writer.Close()
 	reqHTTP, err := http.NewRequestWithContext(ctx, http.MethodPost, joinURL(base, "/images/edits"), &buffer)
 	if err != nil {
@@ -296,7 +324,7 @@ func generateOpenAIImage(ctx context.Context, provider Provider, req ImageReques
 	}
 	reqHTTP.Header.Set("Authorization", "Bearer "+provider.APIKey)
 	reqHTTP.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := (&http.Client{Timeout: 5 * time.Minute}).Do(reqHTTP)
+	resp, err := egress.Client(5 * time.Minute).Do(reqHTTP)
 	if err != nil {
 		return ImageResult{}, fmt.Errorf("连接生图接口失败：%w", err)
 	}
@@ -445,7 +473,7 @@ func submitArkVideo(ctx context.Context, provider Provider, req VideoRequest) (V
 			role = "reference_image"
 		}
 		imageURL := strings.TrimSpace(reference.URL)
-		if req.OmniReference && len(reference.Data) > 0 {
+		if (req.OmniReference || req.InlineImageReferences) && len(reference.Data) > 0 {
 			imageURL = "data:" + referenceMIME(reference) + ";base64," + base64.StdEncoding.EncodeToString(reference.Data)
 		}
 		if imageURL == "" {
@@ -643,7 +671,7 @@ func doJSON(ctx context.Context, method, endpoint, bearer string, headers map[st
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := (&http.Client{Timeout: 6 * time.Minute}).Do(req)
+	resp, err := egress.Client(6 * time.Minute).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("模型接口连接失败：%w", err)
 	}

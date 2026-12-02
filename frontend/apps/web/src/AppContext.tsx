@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, getToken, setToken } from './api'
+import { ApiError, api, getToken, setToken } from './api'
 import type { PublicConfig, User } from './types'
 
 type Toast = { id: number; message: string; type: 'default' | 'success' | 'error' }
@@ -33,17 +33,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const refreshUser = useCallback(async () => {
-    if (!getToken()) {
+    const token = getToken()
+    if (!token) {
       setUser(null)
       return null
     }
     try {
       const fresh = await api<User>('/me')
+      if (getToken() !== token) return null
       setUser(fresh)
       return fresh
-    } catch {
-      setToken(null)
-      setUser(null)
+    } catch (error) {
+      if (getToken() === token && error instanceof ApiError && error.status === 401) {
+        setToken(null)
+        setUser(null)
+      }
       return null
     }
   }, [])
@@ -60,8 +64,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false
     const boot = async () => {
-      await refreshConfig()
-      if (getToken()) await refreshUser()
+      await Promise.all([refreshConfig(), getToken() ? refreshUser() : null])
       if (!cancelled) setBooting(false)
     }
     void boot()
@@ -69,6 +72,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cancelled = true
     }
   }, [refreshConfig, refreshUser])
+
+  useEffect(() => {
+    const site = config?.site
+    if (!site?.name) return
+    document.title = `${site.name} · AI 内容创作平台`
+    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+    if (!icon) return
+    icon.href = site.faviconUrl || '/favicon.svg'
+  }, [config?.site.faviconUrl, config?.site.name])
 
   const login = useCallback((token: string, nextUser: User) => {
     setToken(token)

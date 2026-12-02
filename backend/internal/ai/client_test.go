@@ -2,12 +2,81 @@ package ai
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+func TestGenerateImageSendsMaskToOpenAIEdits(t *testing.T) {
+	maskBytes := []byte("mask-png-bytes")
+	var gotPath string
+	var maskSeen, imageSeen bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || !strings.HasPrefix(mediaType, "multipart/") {
+			t.Errorf("content type = %s", r.Header.Get("Content-Type"))
+		}
+		reader := multipart.NewReader(r.Body, params["boundary"])
+		for {
+			part, err := reader.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, _ := io.ReadAll(part)
+			switch part.FormName() {
+			case "mask":
+				maskSeen = string(data) == string(maskBytes) && part.FileName() == "mask.png"
+			case "image[]":
+				imageSeen = string(data) == "source-image"
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"b64_json":"` + base64.StdEncoding.EncodeToString([]byte("output")) + `"}]}`))
+	}))
+	defer server.Close()
+
+	result, err := generateOpenAIImage(context.Background(), Provider{
+		Protocol: "openai", BaseURL: server.URL, APIKey: "mock-image-key", Model: "gpt-image-1",
+	}, ImageRequest{
+		Prompt: "只修改涂抹区域", Size: "1024x1536",
+		References: []Reference{{Kind: "image", MIME: "image/png", Data: []byte("source-image")}},
+		Mask:       maskBytes,
+	})
+	if err != nil {
+		t.Fatalf("generateOpenAIImage: %v", err)
+	}
+	if gotPath != "/images/edits" {
+		t.Fatalf("path = %s", gotPath)
+	}
+	if !maskSeen || !imageSeen {
+		t.Fatalf("mask sent = %v, image sent = %v", maskSeen, imageSeen)
+	}
+	if string(result.Data) != "output" {
+		t.Fatalf("result = %q", result.Data)
+	}
+}
+
+func TestGenerateImageRejectsMaskOnUnsupportedProtocol(t *testing.T) {
+	for _, protocol := range []string{"ark", "volcengine", "google"} {
+		_, err := GenerateImage(context.Background(), Provider{Protocol: protocol}, ImageRequest{Mask: []byte("mask")})
+		if err == nil {
+			t.Fatalf("%s accepted a mask edit", protocol)
+		}
+	}
+	if !ProtocolSupportsMask("openai") || !ProtocolSupportsMask("custom") {
+		t.Fatal("openai-compatible protocols should support masks")
+	}
+}
 
 func TestSubmitArkVideoUsesURLForVideoReferences(t *testing.T) {
 	var payload map[string]interface{}

@@ -60,7 +60,7 @@ func (c *Client) XiaohongshuNote(ctx context.Context, noteID, shareText string) 
 	if token := firstString(data, "xsec_token"); token != "" {
 		wrapped["xsec_token"] = token
 	}
-	item, ok := normalizeXiaohongshu(wrapped)
+	item, ok := normalizeXiaohongshu(wrapped, c.heatWeights)
 	if !ok {
 		return Item{}, errors.New("小红书笔记缺少标题或正文，无法作为复刻原帖")
 	}

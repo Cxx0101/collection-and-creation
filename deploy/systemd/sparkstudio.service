@@ -1,0 +1,25 @@
+[Unit]
+Description=SparkStudio API and workers
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sparkstudio
+Group=sparkstudio
+EnvironmentFile=/etc/sparkstudio/production.env
+WorkingDirectory=/srv/sparkstudio
+ExecStart=/srv/sparkstudio/bin/sparkstudio-server
+Restart=always
+RestartSec=5s
+TimeoutStopSec=40s
+KillSignal=SIGTERM
+UMask=0027
+StateDirectory=sparkstudio
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

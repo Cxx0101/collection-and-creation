@@ -31,6 +31,14 @@ func (s *Server) PublicConfig(c *gin.Context) {
 	}
 	var tk models.TikhubConfig
 	s.DB.First(&tk)
+	basePrice := tk.CreditsPerPage
+	if basePrice <= 0 {
+		basePrice = 10
+	}
+	platformPricing := make(map[string]int64, len(collectionPlatformNames))
+	for platform := range collectionPlatformNames {
+		platformPricing[platform] = creditsPerPage(tk, platform)
+	}
 	fyepayReady := s.fyepayEnabled() && s.fyepayReady()
 	alipayDirectEnabled := s.SettingBool("payment.alipay.enabled", false)
 	wechatDirectEnabled := s.SettingBool("payment.wechat.enabled", false)
@@ -45,10 +53,14 @@ func (s *Server) PublicConfig(c *gin.Context) {
 			"giftCredits":  s.SettingInt("registration.giftCredits", 100),
 			"contactAdmin": s.Setting("registration.contactAdmin", "请联系管理员重置密码。"),
 		},
-		"site":       gin.H{"name": s.Setting("site.name", "星芒创作 SparkStudio")},
-		"packages":   packages,
-		"models":     modelsOut,
-		"collection": gin.H{"creditsPerPage": tk.CreditsPerPage, "enabled": tk.Enabled},
+		"site":     publicSiteBranding(s.DB.WithContext(c.Request.Context())),
+		"packages": packages,
+		"models":   modelsOut,
+		"collection": gin.H{
+			"creditsPerPage":  basePrice,
+			"enabled":         tk.Enabled,
+			"platformPricing": platformPricing,
+		},
 		"payments": gin.H{
 			"alipayEnabled":       alipayDirectEnabled,
 			"wechatEnabled":       wechatDirectEnabled,

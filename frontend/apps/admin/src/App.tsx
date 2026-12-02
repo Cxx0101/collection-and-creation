@@ -3,9 +3,11 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { AdminProvider, useAdmin } from './AppContext'
 import { ToastHost } from './components'
 import AdminLayout from './layout/AdminLayout'
+import BrandingPage from './pages/BrandingPage'
 import CollectionPage from './pages/CollectionPage'
 import CreditsAdminPage from './pages/CreditsAdminPage'
 import JobsPage from './pages/JobsPage'
+import InspirationsPage from './pages/InspirationsPage'
 import LoginPage from './pages/LoginPage'
 import OverviewPage from './pages/OverviewPage'
 import ProvidersPage from './pages/ProvidersPage'
@@ -59,10 +61,12 @@ export default function App() {
         >
           <Route index element={<Navigate to="/overview" replace />} />
           <Route path="overview" element={<OverviewPage />} />
+          <Route path="branding" element={<BrandingPage />} />
           <Route path="users" element={<UsersPage />} />
           <Route path="credits" element={<CreditsAdminPage />} />
           <Route path="providers" element={<ProvidersPage />} />
           <Route path="collection" element={<CollectionPage />} />
+          <Route path="inspirations" element={<InspirationsPage />} />
           <Route path="storage" element={<StoragePage />} />
           <Route path="jobs" element={<JobsPage />} />
           <Route path="*" element={<NotFound />} />

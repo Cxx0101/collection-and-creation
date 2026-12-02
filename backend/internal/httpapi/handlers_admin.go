@@ -4,38 +4,107 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
 	"sparkstudio/backend/internal/auth"
+	"sparkstudio/backend/internal/egress"
 	"sparkstudio/backend/internal/models"
 	"sparkstudio/backend/internal/storage"
+	"sparkstudio/backend/internal/tikhub"
 )
 
 func (s *Server) AdminStats(c *gin.Context) {
-	today := time.Now().Truncate(24 * time.Hour)
-	var totalUsers, activeUsers, todayUsers, activeJobs, pendingOrders, collectionPages int64
-	s.DB.Model(&models.User{}).Where("role = ?", "user").Count(&totalUsers)
-	s.DB.Model(&models.User{}).Where("role = ? AND status = ?", "user", "active").Count(&activeUsers)
-	s.DB.Model(&models.User{}).Where("created_at >= ?", today).Count(&todayUsers)
-	s.DB.Model(&models.StudioJob{}).Where("status IN ?", []string{"running", "queued", "waiting_for_user"}).Count(&activeJobs)
-	s.DB.Model(&models.PaymentOrder{}).Where("status = ?", "pending").Count(&pendingOrders)
-	s.DB.Model(&models.CollectionBatch{}).Where("created_at >= ?", today).Select("COALESCE(SUM(pages_fetched),0)").Scan(&collectionPages)
-	var revenue int64
-	s.DB.Model(&models.PaymentOrder{}).Where("status = ?", "paid").Select("COALESCE(SUM(amount_cents),0)").Scan(&revenue)
-	var todayConsumed int64
-	s.DB.Model(&models.CreditTransaction{}).Where("created_at >= ? AND delta_consumed > 0", today).Select("COALESCE(SUM(delta_consumed),0)").Scan(&todayConsumed)
+	ctx := c.Request.Context()
+	beijing := time.FixedZone("UTC+8", 8*60*60)
+	local := time.Now().In(beijing)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, beijing)
+	db, err := s.DB.DB()
+	if err != nil {
+		Fail(c, http.StatusServiceUnavailable, "数据库状态不可用")
+		return
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := db.PingContext(pingCtx); err != nil {
+		Fail(c, http.StatusServiceUnavailable, "数据库连接不可用")
+		return
+	}
+	var totalUsers, activeUsers, todayUsers, studioJobs, studioQueued, studioRunning, waitingJobs int64
+	var collectionJobs, collectionQueued, collectionRunning, collectionPages, activeWorkflows, workflowJobs int64
+	var revenue, todayConsumed, yesterdayRevenue int64
+	var pendingOrders, registrationEnabled int64
+	queryDB := s.DB.WithContext(ctx)
+	counts := []struct {
+		query *gorm.DB
+		dest  *int64
+	}{
+		{queryDB.Model(&models.User{}).Where("role = ?", "user"), &totalUsers},
+		{queryDB.Model(&models.User{}).Where("role = ? AND status = ?", "user", "active"), &activeUsers},
+		{queryDB.Model(&models.User{}).Where("role = ? AND created_at >= ?", "user", today), &todayUsers},
+		{queryDB.Model(&models.StudioJob{}).Where("status IN ?", []string{"queued", "running", "waiting_for_user"}), &studioJobs},
+		{queryDB.Model(&models.StudioJob{}).Where("status = ?", "queued"), &studioQueued},
+		{queryDB.Model(&models.StudioJob{}).Where("status = ?", "running"), &studioRunning},
+		{queryDB.Model(&models.StudioJob{}).Where("status = ?", "waiting_for_user"), &waitingJobs},
+		{queryDB.Model(&models.CollectionBatch{}).Where("status IN ?", []string{"queued", "running"}), &collectionJobs},
+		{queryDB.Model(&models.CollectionBatch{}).Where("status = ?", "queued"), &collectionQueued},
+		{queryDB.Model(&models.CollectionBatch{}).Where("status = ?", "running"), &collectionRunning},
+		{queryDB.Model(&models.Workflow{}).Where("enabled = ? AND schedule <> ?", true, "manual"), &activeWorkflows},
+		{queryDB.Model(&models.WorkflowRun{}).Where("status IN ?", []string{"queued", "running"}), &workflowJobs},
+		{queryDB.Model(&models.PaymentOrder{}).Where("status = ? AND expires_at > ?", "pending", time.Now()), &pendingOrders},
+		{queryDB.Model(&models.SystemSetting{}).Where("`key` = ? AND value = ?", "registration.enabled", "true"), &registrationEnabled},
+	}
+	for _, count := range counts {
+		if err := count.query.Count(count.dest).Error; err != nil {
+			Fail(c, http.StatusServiceUnavailable, "运营统计加载失败")
+			return
+		}
+	}
+	totals := []struct {
+		query *gorm.DB
+		dest  *int64
+	}{
+		{queryDB.Model(&models.CollectionBatch{}).Where("status = ? AND created_at >= ?", "succeeded", today).Select("COALESCE(SUM(pages_fetched),0)"), &collectionPages},
+		{queryDB.Model(&models.PaymentOrder{}).Where("status = ?", "paid").Select("COALESCE(SUM(amount_cents),0)"), &revenue},
+		{queryDB.Model(&models.PaymentOrder{}).Where("status = ? AND paid_at >= ? AND paid_at < ?", "paid", today.AddDate(0, 0, -1), today).Select("COALESCE(SUM(amount_cents),0)"), &yesterdayRevenue},
+		{queryDB.Model(&models.CreditTransaction{}).Where("created_at >= ? AND delta_consumed > 0", today).Select("COALESCE(SUM(delta_consumed),0)"), &todayConsumed},
+	}
+	for _, total := range totals {
+		if err := total.query.Scan(total.dest).Error; err != nil {
+			Fail(c, http.StatusServiceUnavailable, "运营统计加载失败")
+			return
+		}
+	}
+	activeJobs := studioJobs + collectionJobs + workflowJobs
+	var growth *float64
+	if yesterdayRevenue > 0 {
+		change := float64(revenue-yesterdayRevenue) / float64(yesterdayRevenue) * 100
+		growth = &change
+	}
+	pool := db.Stats()
+	var version string
+	if err := s.DB.WithContext(ctx).Raw("SELECT VERSION()").Scan(&version).Error; err != nil {
+		Fail(c, http.StatusServiceUnavailable, "数据库版本读取失败")
+		return
+	}
+	if !strings.HasPrefix(version, "8.") {
+		Fail(c, http.StatusServiceUnavailable, "生产数据库要求 MySQL 8")
+		return
+	}
 	var storage models.StorageConfig
-	s.DB.Where("enabled = ?", true).First(&storage)
+	s.DB.WithContext(ctx).Where("enabled = ?", true).First(&storage)
 	var tk models.TikhubConfig
-	s.DB.First(&tk)
+	s.DB.WithContext(ctx).First(&tk)
 	fyepayReady := s.fyepayEnabled() && s.fyepayReady()
 	alipayDirectEnabled := s.SettingBool("payment.alipay.enabled", false)
 	wechatDirectEnabled := s.SettingBool("payment.wechat.enabled", false)
@@ -47,8 +116,15 @@ func (s *Server) AdminStats(c *gin.Context) {
 		"totalUsers": totalUsers, "activeUsers": activeUsers, "todayNewUsers": todayUsers,
 		"revenueCents": revenue, "todayConsumed": todayConsumed, "activeJobs": activeJobs,
 		"pendingOrders": pendingOrders, "collectionPagesToday": collectionPages,
-		"storage": gin.H{"provider": storage.Provider, "bucket": storage.Bucket, "enabled": storage.Enabled},
-		"tikhub":  gin.H{"enabled": tk.Enabled, "baseUrl": tk.BaseURL},
+		"storage":              gin.H{"provider": storage.Provider, "bucket": storage.Bucket, "enabled": storage.Enabled},
+		"tikhub":               gin.H{"enabled": tk.Enabled, "baseUrl": tk.BaseURL},
+		"revenueChangePercent": growth,
+		"registrationEnabled":  registrationEnabled > 0,
+		"database":             gin.H{"version": version, "inUse": pool.InUse, "maxOpen": pool.MaxOpenConnections, "healthy": true},
+		"workers": gin.H{
+			"running": studioRunning + collectionRunning, "queued": studioQueued + collectionQueued,
+			"waiting": waitingJobs, "active": activeJobs, "activeSchedules": activeWorkflows,
+		},
 		"payments": gin.H{
 			"alipayEnabled":       alipayDirectEnabled,
 			"wechatEnabled":       wechatDirectEnabled,
@@ -62,15 +138,21 @@ func (s *Server) AdminStats(c *gin.Context) {
 }
 
 func (s *Server) AdminTrend(c *gin.Context) {
-	now := time.Now()
+	now := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	out := make([]gin.H, 0, 7)
 	for i := 6; i >= 0; i-- {
-		day := now.AddDate(0, 0, -i)
-		start := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, day.Location())
+		start := today.AddDate(0, 0, -i)
 		end := start.AddDate(0, 0, 1)
 		var recharge, consumed int64
-		s.DB.Model(&models.PaymentOrder{}).Where("status = ? AND paid_at >= ? AND paid_at < ?", "paid", start, end).Select("COALESCE(SUM(amount_cents),0)").Scan(&recharge)
-		s.DB.Model(&models.CreditTransaction{}).Where("created_at >= ? AND created_at < ? AND delta_consumed > 0", start, end).Select("COALESCE(SUM(delta_consumed),0)").Scan(&consumed)
+		if err := s.DB.WithContext(c.Request.Context()).Model(&models.PaymentOrder{}).Where("status = ? AND paid_at >= ? AND paid_at < ?", "paid", start, end).Select("COALESCE(SUM(amount_cents),0)").Scan(&recharge).Error; err != nil {
+			Fail(c, http.StatusServiceUnavailable, "充值趋势加载失败")
+			return
+		}
+		if err := s.DB.WithContext(c.Request.Context()).Model(&models.CreditTransaction{}).Where("created_at >= ? AND created_at < ? AND delta_consumed > 0", start, end).Select("COALESCE(SUM(delta_consumed),0)").Scan(&consumed).Error; err != nil {
+			Fail(c, http.StatusServiceUnavailable, "积分消耗趋势加载失败")
+			return
+		}
 		out = append(out, gin.H{
 			"date": start.Format("2006-01-02"), "label": start.Format("01-02"),
 			"rechargeCents": recharge, "consumedCredits": consumed,
@@ -138,8 +220,8 @@ func (s *Server) AdminCreateUser(c *gin.Context) {
 		Fail(c, 400, "请输入正确的手机号")
 		return
 	}
-	if len(req.Password) < 8 {
-		Fail(c, 400, "密码至少 8 位")
+	if len(req.Password) < 8 || len(req.Password) > 72 {
+		Fail(c, 400, "密码长度应为 8–72 字节")
 		return
 	}
 	if req.Role != "admin" && req.Role != "user" {
@@ -154,15 +236,24 @@ func (s *Server) AdminCreateUser(c *gin.Context) {
 		Fail(c, 409, "手机号已存在")
 		return
 	}
-	hash, _ := auth.HashPassword(req.Password)
-	if strings.TrimSpace(req.Nickname) == "" {
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		Fail(c, 400, "密码无法保存，请检查长度")
+		return
+	}
+	req.Nickname = strings.TrimSpace(req.Nickname)
+	if utf8.RuneCountInString(req.Nickname) > 64 {
+		Fail(c, 400, "昵称最多 64 个字符")
+		return
+	}
+	if req.Nickname == "" {
 		req.Nickname = "用户" + req.Phone[len(req.Phone)-4:]
 	}
 	if req.Credits < 0 {
 		req.Credits = 0
 	}
 	u := models.User{Phone: req.Phone, PasswordHash: hash, Nickname: req.Nickname, Role: req.Role, Status: req.Status, Credits: req.Credits, TokenVersion: 1}
-	err := s.DB.Transaction(func(tx *gorm.DB) error {
+	err = s.DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&u).Error; err != nil {
 			return err
 		}
@@ -205,6 +296,10 @@ func (s *Server) AdminUpdateUser(c *gin.Context) {
 	}
 	updates := map[string]interface{}{}
 	if strings.TrimSpace(req.Nickname) != "" {
+		if utf8.RuneCountInString(strings.TrimSpace(req.Nickname)) > 64 {
+			Fail(c, 400, "昵称最多 64 个字符")
+			return
+		}
 		updates["nickname"] = strings.TrimSpace(req.Nickname)
 	}
 	if req.Role == "admin" || req.Role == "user" {
@@ -217,10 +312,8 @@ func (s *Server) AdminUpdateUser(c *gin.Context) {
 	if req.Status == "active" || req.Status == "disabled" {
 		updates["status"] = req.Status
 	}
-	if u.Status != req.Status && req.Status != "" {
-		var fresh models.User
-		s.DB.First(&fresh, u.ID)
-		updates["token_version"] = fresh.TokenVersion + 1
+	if req.Status == "active" || req.Status == "disabled" {
+		updates["token_version"] = gorm.Expr("token_version + 1")
 	}
 	if len(updates) > 0 {
 		if err := s.DB.Model(&u).Updates(updates).Error; err != nil {
@@ -238,16 +331,35 @@ func (s *Server) AdminDeleteUser(c *gin.Context) {
 		Fail(c, 400, "不能删除当前登录的管理员账号")
 		return
 	}
-	var u models.User
-	if err := s.DB.First(&u, id).Error; err != nil {
-		Fail(c, 404, "用户不存在")
-		return
-	}
 	var objectKeys []string
-	s.DB.Unscoped().Model(&models.Asset{}).
-		Where("owner_user_id = ? AND object_key <> ''", id).
-		Pluck("object_key", &objectKeys)
+	retained := errors.New("账号有积分、支付记录或正在处理的任务，无法删除，可先禁用账号")
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
+		var u models.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&u, id).Error; err != nil {
+			return err
+		}
+		if u.Credits != 0 || u.FrozenCredits != 0 || u.TotalRecharged != 0 || u.TotalConsumed != 0 {
+			return retained
+		}
+		for _, query := range []*gorm.DB{
+			tx.Model(&models.PaymentOrder{}).Where("user_id = ?", id),
+			tx.Model(&models.CreditTransaction{}).Where("user_id = ?", id),
+			tx.Model(&models.StudioJob{}).Where("owner_user_id = ? AND status IN ?", id, []string{"queued", "running", "waiting_for_user"}),
+			tx.Model(&models.CollectionBatch{}).Where("owner_user_id = ? AND status IN ?", id, []string{"queued", "running"}),
+			tx.Model(&models.WorkflowRun{}).Where("owner_user_id = ? AND status IN ?", id, []string{"queued", "running"}),
+		} {
+			var count int64
+			if err := query.Limit(1).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return retained
+			}
+		}
+		if err := tx.Unscoped().Model(&models.Asset{}).
+			Where("owner_user_id = ? AND object_key <> ''", id).Pluck("object_key", &objectKeys).Error; err != nil {
+			return err
+		}
 		var productIDs []uint
 		if err := tx.Model(&models.Product{}).Where("owner_user_id = ?", id).Pluck("id", &productIDs).Error; err != nil {
 			return err
@@ -262,7 +374,7 @@ func (s *Server) AdminDeleteUser(c *gin.Context) {
 		}
 		tables := []interface{}{
 			&models.Product{}, &models.CollectionItem{}, &models.CollectionBatch{},
-			&models.CollectionKeyword{}, &models.StudioJob{}, &models.Skill{}, &models.Workflow{},
+			&models.CollectionKeyword{}, &models.StudioJob{}, &models.Skill{}, &models.WorkflowRun{}, &models.Workflow{},
 			&models.CloneDraft{}, &models.UserProviderConfig{}, &models.WechatAccount{},
 		}
 		for _, table := range tables {
@@ -270,15 +382,16 @@ func (s *Server) AdminDeleteUser(c *gin.Context) {
 				return err
 			}
 		}
-		if err := tx.Where("user_id = ?", id).Delete(&models.PaymentOrder{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("user_id = ?", id).Delete(&models.CreditTransaction{}).Error; err != nil {
-			return err
-		}
 		return tx.Delete(&u).Error
 	})
-	if err != nil {
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		Fail(c, 404, "用户不存在")
+		return
+	case errors.Is(err, retained):
+		Fail(c, 409, retained.Error())
+		return
+	case err != nil:
 		Fail(c, 500, "用户删除失败")
 		return
 	}
@@ -343,12 +456,20 @@ func (s *Server) AdminResetPassword(c *gin.Context) {
 		Fail(c, 400, "新密码至少 8 位")
 		return
 	}
+	if len(tempPassword) > 72 {
+		Fail(c, 400, "新密码不能超过 72 字节")
+		return
+	}
 	var u models.User
 	if err := s.DB.First(&u, IDParam(c, "id")).Error; err != nil {
 		Fail(c, 404, "用户不存在")
 		return
 	}
-	hash, _ := auth.HashPassword(tempPassword)
+	hash, err := auth.HashPassword(tempPassword)
+	if err != nil {
+		Fail(c, 400, "密码无法保存，请检查长度")
+		return
+	}
 	if err := s.DB.Model(&u).Updates(map[string]interface{}{"password_hash": hash, "token_version": u.TokenVersion + 1}).Error; err != nil {
 		Fail(c, 500, "密码重置失败")
 		return
@@ -401,6 +522,10 @@ func (s *Server) AdminUpdatePackage(c *gin.Context) {
 		Fail(c, 400, "套餐名称不能为空")
 		return
 	}
+	if req.PriceCents < 0 || req.Credits <= 0 || req.BonusCredits < 0 {
+		Fail(c, 400, "套餐价格或积分设置无效")
+		return
+	}
 	var row models.CreditPackage
 	if err := s.DB.First(&row, IDParam(c, "id")).Error; err != nil {
 		Fail(c, 404, "套餐不存在")
@@ -450,12 +575,22 @@ func (s *Server) AdminListOrders(c *gin.Context) {
 }
 
 func (s *Server) AdminMarkPaid(c *gin.Context) {
+	var req struct {
+		TradeNo string `json:"tradeNo"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	tradeNo := strings.TrimSpace(req.TradeNo)
+	if tradeNo == "" || len(tradeNo) > 128 {
+		Fail(c, 400, "请填写支付渠道的真实交易号（128 字符以内），确认线下到账后再核销")
+		return
+	}
 	var order models.PaymentOrder
 	if err := s.DB.First(&order, IDParam(c, "id")).Error; err != nil {
 		Fail(c, 404, "订单不存在")
 		return
 	}
-	paid, err := s.settlePaidOrder(order.OrderNo, order.Channel, "admin-"+order.OrderNo, order.AmountCents, "admin")
+	operator := CurrentUser(c)
+	paid, err := s.settlePaidOrderWithOperator(order.OrderNo, order.Channel, tradeNo, order.AmountCents, "admin", operator.ID)
 	if err != nil {
 		Fail(c, 400, err.Error())
 		return
@@ -465,7 +600,10 @@ func (s *Server) AdminMarkPaid(c *gin.Context) {
 
 func (s *Server) AdminGetSettings(c *gin.Context) {
 	var rows []models.SystemSetting
-	s.DB.Order("`key` asc").Find(&rows)
+	if err := s.DB.WithContext(c.Request.Context()).Order("`key` asc").Find(&rows).Error; err != nil {
+		Fail(c, http.StatusServiceUnavailable, "配置读取失败，请稍后重试")
+		return
+	}
 	settings := make(map[string]string)
 	secrets := make(map[string]bool)
 	for _, row := range rows {
@@ -479,6 +617,7 @@ func (s *Server) AdminGetSettings(c *gin.Context) {
 }
 
 func (s *Server) AdminUpdateSettings(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 	var req struct {
 		Settings map[string]interface{} `json:"settings"`
 	}
@@ -486,26 +625,41 @@ func (s *Server) AdminUpdateSettings(c *gin.Context) {
 		Fail(c, 400, "没有可保存的配置")
 		return
 	}
-	for key, value := range req.Settings {
-		if !strings.Contains(key, ".") {
-			continue
-		}
-		text := fmt.Sprint(value)
-		if isSecretSetting(key) {
-			if text == "" || strings.HasPrefix(text, "****") {
-				continue
-			}
-			encrypted, err := encryptSecret(text)
-			if err != nil {
-				Fail(c, 500, "敏感配置加密失败")
-				return
-			}
-			text = encrypted
-		}
-		if err := s.SetSetting(key, text); err != nil {
-			Fail(c, 500, "配置保存失败："+key)
+	updates := make(map[string]string, len(req.Settings))
+	keys := make([]string, 0, len(req.Settings))
+	for key := range req.Settings {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		text, skip, err := normalizeEditableSetting(s.DB, key, req.Settings[key])
+		if err != nil {
+			Fail(c, http.StatusBadRequest, err.Error())
 			return
 		}
+		if !skip {
+			updates[key] = text
+		}
+	}
+	err := s.DB.Transaction(func(tx *gorm.DB) error {
+		for _, key := range keys {
+			text, exists := updates[key]
+			if !exists {
+				continue
+			}
+			if err := tx.Save(&models.SystemSetting{Key: key, Value: text}).Error; err != nil {
+				return err
+			}
+		}
+		return validateEnabledSettings(tx, s)
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "暂不能启用") {
+			Fail(c, http.StatusBadRequest, err.Error())
+		} else {
+			Fail(c, http.StatusServiceUnavailable, "配置保存失败，所有更改均已撤销")
+		}
+		return
 	}
 	OK(c, gin.H{"saved": true})
 }
@@ -545,8 +699,20 @@ func (s *Server) AdminCreateProvider(c *gin.Context) {
 		Fail(c, 400, "Base URL 不能为空")
 		return
 	}
-	apiKey, _ := encryptSecret(strings.TrimSpace(req.APIKey))
-	secretKey, _ := encryptSecret(strings.TrimSpace(req.SecretKey))
+	if err := validateProviderBaseURL(req.BaseURL); err != nil {
+		Fail(c, 400, err.Error())
+		return
+	}
+	apiKey, err := encryptSecret(strings.TrimSpace(req.APIKey))
+	if err != nil {
+		Fail(c, 500, "密钥加密失败")
+		return
+	}
+	secretKey, err := encryptSecret(strings.TrimSpace(req.SecretKey))
+	if err != nil {
+		Fail(c, 500, "密钥加密失败")
+		return
+	}
 	row := models.ProviderConfig{
 		Provider: req.Provider, DisplayName: req.DisplayName, BaseURL: strings.TrimRight(req.BaseURL, "/"),
 		APIKey: apiKey, SecretKey: secretKey, Enabled: req.Enabled, SortOrder: req.SortOrder,
@@ -576,14 +742,28 @@ func (s *Server) AdminUpdateProvider(c *gin.Context) {
 		row.DisplayName = req.DisplayName
 	}
 	if req.BaseURL != "" {
+		if err := validateProviderBaseURL(req.BaseURL); err != nil {
+			Fail(c, 400, err.Error())
+			return
+		}
 		row.BaseURL = strings.TrimRight(req.BaseURL, "/")
 	}
 	row.Enabled, row.SortOrder = req.Enabled, req.SortOrder
 	if strings.TrimSpace(req.APIKey) != "" && !strings.HasPrefix(req.APIKey, "****") {
-		row.APIKey, _ = encryptSecret(strings.TrimSpace(req.APIKey))
+		encrypted, err := encryptSecret(strings.TrimSpace(req.APIKey))
+		if err != nil {
+			Fail(c, 500, "密钥加密失败")
+			return
+		}
+		row.APIKey = encrypted
 	}
 	if strings.TrimSpace(req.SecretKey) != "" && !strings.HasPrefix(req.SecretKey, "****") {
-		row.SecretKey, _ = encryptSecret(strings.TrimSpace(req.SecretKey))
+		encrypted, err := encryptSecret(strings.TrimSpace(req.SecretKey))
+		if err != nil {
+			Fail(c, 500, "密钥加密失败")
+			return
+		}
+		row.SecretKey = encrypted
 	}
 	if err := s.DB.Save(&row).Error; err != nil {
 		Fail(c, 500, "供应商保存失败")
@@ -700,7 +880,7 @@ func (s *Server) AdminTestProvider(c *gin.Context) {
 	}
 	req.Header.Set("Authorization", "Bearer "+decryptSecret(p.APIKey))
 	req.Header.Set("Accept", "application/json")
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := egress.Client(8 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		OK(c, gin.H{"ok": false, "message": "连接失败：" + err.Error()})
@@ -725,6 +905,7 @@ func (s *Server) AdminGetStorage(c *gin.Context) {
 }
 
 func (s *Server) AdminUpdateStorage(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	var req struct {
 		Provider      string `json:"provider"`
 		Endpoint      string `json:"endpoint"`
@@ -739,20 +920,50 @@ func (s *Server) AdminUpdateStorage(c *gin.Context) {
 		Fail(c, 400, "请选择 OSS / TOS / COS 存储引擎")
 		return
 	}
+	req.Bucket = strings.TrimSpace(req.Bucket)
+	req.AccessKey = strings.TrimSpace(req.AccessKey)
 	if req.Bucket == "" || req.Endpoint == "" {
 		Fail(c, 400, "Endpoint 与 Bucket 不能为空")
 		return
 	}
-	var row models.StorageConfig
-	err := s.DB.Where("provider = ?", req.Provider).First(&row).Error
-	if err == gorm.ErrRecordNotFound {
-		row.Provider = req.Provider
+	endpoint, err := validateStorageEndpoint(req.Provider, req.Endpoint)
+	if err != nil {
+		Fail(c, 400, err.Error())
+		return
 	}
-	row.Endpoint, row.Region, row.Bucket, row.AccessKey = req.Endpoint, req.Region, req.Bucket, req.AccessKey
-	row.PublicBaseURL = normalizePublicBaseURL(req.PublicBaseURL)
+	publicBaseURL := normalizePublicBaseURL(req.PublicBaseURL)
+	if publicBaseURL != "" {
+		if err := egress.ValidateBaseURL(publicBaseURL); err != nil {
+			Fail(c, 400, "公开访问地址无效："+err.Error())
+			return
+		}
+	}
+	if utf8.RuneCountInString(req.Bucket) > 128 || utf8.RuneCountInString(req.Region) > 64 || utf8.RuneCountInString(req.AccessKey) > 255 {
+		Fail(c, 400, "Bucket、Region 或 AccessKey 长度超出限制")
+		return
+	}
+	var row models.StorageConfig
+	err = s.DB.Where("provider = ?", req.Provider).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		row.Provider = req.Provider
+	} else if err != nil {
+		Fail(c, http.StatusServiceUnavailable, "无法读取存储配置")
+		return
+	}
+	if req.Enabled && (req.AccessKey == "" || (!storageSecretChanged(req.SecretKey, row.SecretKey) && row.SecretKey == "")) {
+		Fail(c, 400, "启用存储前必须填写 AccessKey 与 SecretKey")
+		return
+	}
+	row.Endpoint, row.Region, row.Bucket, row.AccessKey = endpoint, strings.TrimSpace(req.Region), req.Bucket, req.AccessKey
+	row.PublicBaseURL = publicBaseURL
 	row.Enabled = req.Enabled
-	if strings.TrimSpace(req.SecretKey) != "" && !strings.HasPrefix(req.SecretKey, "****") {
-		row.SecretKey, _ = encryptSecret(strings.TrimSpace(req.SecretKey))
+	if storageSecretChanged(req.SecretKey, row.SecretKey) {
+		encrypted, err := encryptSecret(strings.TrimSpace(req.SecretKey))
+		if err != nil {
+			Fail(c, 500, "存储密钥加密失败")
+			return
+		}
+		row.SecretKey = encrypted
 	}
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
 		if req.Enabled {
@@ -832,36 +1043,66 @@ func (s *Server) AdminGetTikhub(c *gin.Context) {
 }
 
 func (s *Server) AdminUpdateTikhub(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
 	var req struct {
-		BaseURL          string                 `json:"baseUrl"`
-		APIKey           string                 `json:"apiKey"`
-		CreditsPerPage   int64                  `json:"creditsPerPage"`
-		ProxyURL         string                 `json:"proxyUrl"`
-		VideoLinkCredits int64                  `json:"videoLinkCredits"`
-		PlatformPricing  map[string]interface{} `json:"platformPricing"`
-		HeatWeights      map[string]interface{} `json:"heatWeights"`
-		Enabled          bool                   `json:"enabled"`
+		BaseURL          string             `json:"baseUrl"`
+		APIKey           string             `json:"apiKey"`
+		CreditsPerPage   int64              `json:"creditsPerPage"`
+		ProxyURL         string             `json:"proxyUrl"`
+		VideoLinkCredits int64              `json:"videoLinkCredits"`
+		PlatformPricing  map[string]int64   `json:"platformPricing"`
+		HeatWeights      map[string]float64 `json:"heatWeights"`
+		Enabled          bool               `json:"enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		Fail(c, 400, "请求参数有误")
 		return
 	}
-	if req.BaseURL == "" {
+	if strings.TrimSpace(req.BaseURL) == "" {
 		Fail(c, 400, "TikHub Base URL 不能为空")
 		return
 	}
-	if req.CreditsPerPage < 0 {
-		req.CreditsPerPage = 0
+	if err := validateTikhubPricing(req.PlatformPricing, req.CreditsPerPage); err != nil {
+		Fail(c, 400, err.Error())
+		return
+	}
+	if req.VideoLinkCredits < 0 || req.VideoLinkCredits > 100_000 {
+		Fail(c, 400, "单视频直链积分应为 0–100000 的整数")
+		return
+	}
+	if req.HeatWeights != nil {
+		if err := validateHeatWeights(req.HeatWeights); err != nil {
+			Fail(c, 400, err.Error())
+			return
+		}
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	_, err := tikhub.New(tikhub.Config{BaseURL: baseURL, ProxyURL: req.ProxyURL})
+	if err != nil {
+		Fail(c, 400, err.Error())
+		return
 	}
 	var row models.TikhubConfig
-	s.DB.First(&row)
-	row.BaseURL = strings.TrimRight(req.BaseURL, "/")
+	if err := s.DB.First(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		Fail(c, http.StatusServiceUnavailable, "无法读取 TikHub 配置")
+		return
+	}
+	if req.Enabled && strings.TrimSpace(req.APIKey) == "" && row.APIKey == "" {
+		Fail(c, 400, "启用 TikHub 前必须配置 API Key")
+		return
+	}
+	row.BaseURL = baseURL
 	row.CreditsPerPage = req.CreditsPerPage
-	row.ProxyURL = req.ProxyURL
+	row.ProxyURL = strings.TrimSpace(req.ProxyURL)
 	row.VideoLinkCredits = req.VideoLinkCredits
 	row.Enabled = req.Enabled
-	if strings.TrimSpace(req.APIKey) != "" && !strings.HasPrefix(req.APIKey, "****") {
-		row.APIKey, _ = encryptSecret(strings.TrimSpace(req.APIKey))
+	if strings.TrimSpace(req.APIKey) != "" && !strings.HasPrefix(req.APIKey, "****") && strings.TrimSpace(req.APIKey) != decryptSecret(row.APIKey) {
+		encrypted, err := encryptSecret(strings.TrimSpace(req.APIKey))
+		if err != nil {
+			Fail(c, 500, "TikHub 密钥加密失败")
+			return
+		}
+		row.APIKey = encrypted
 	}
 	if req.PlatformPricing != nil {
 		data, _ := json.Marshal(req.PlatformPricing)
@@ -871,12 +1112,7 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 		data, _ := json.Marshal(req.HeatWeights)
 		row.HeatWeightsJSON = string(data)
 	}
-	if row.ID == 0 {
-		if err := s.DB.Create(&row).Error; err != nil {
-			Fail(c, 500, "TikHub 配置保存失败")
-			return
-		}
-	} else if err := s.DB.Save(&row).Error; err != nil {
+	if err := s.DB.Save(&row).Error; err != nil {
 		Fail(c, 500, "TikHub 配置保存失败")
 		return
 	}
@@ -890,19 +1126,18 @@ func (s *Server) AdminTestTikhub(c *gin.Context) {
 		OK(c, gin.H{"ok": false, "message": "尚未配置 TikHub Base URL"})
 		return
 	}
-	start := time.Now()
-	req, _ := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, row.BaseURL+"/", nil)
-	if row.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+decryptSecret(row.APIKey))
-	}
-	client := &http.Client{Timeout: 8 * time.Second}
-	resp, err := client.Do(req)
+	client, err := tikhub.New(tikhub.Config{BaseURL: row.BaseURL, APIKey: decryptSecret(row.APIKey), ProxyURL: row.ProxyURL})
 	if err != nil {
-		OK(c, gin.H{"ok": false, "message": "连接失败：" + err.Error()})
+		OK(c, gin.H{"ok": false, "message": err.Error()})
 		return
 	}
-	defer resp.Body.Close()
-	OK(c, gin.H{"ok": resp.StatusCode < 500, "statusCode": resp.StatusCode, "latencyMs": time.Since(start).Milliseconds(), "message": "TikHub 网关响应正常"})
+	start := time.Now()
+	err = client.Test(c.Request.Context())
+	if err != nil {
+		OK(c, gin.H{"ok": false, "message": "连接失败：" + err.Error(), "latencyMs": time.Since(start).Milliseconds()})
+		return
+	}
+	OK(c, gin.H{"ok": true, "latencyMs": time.Since(start).Milliseconds(), "message": "TikHub 网关响应正常"})
 }
 
 func (s *Server) AdminListJobs(c *gin.Context) {

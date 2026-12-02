@@ -12,34 +12,87 @@ import (
 	"path"
 	"sort"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"sparkstudio/backend/internal/egress"
 	"sparkstudio/backend/internal/models"
 	"sparkstudio/backend/internal/tikhub"
 )
 
 var (
-	studioScanning     atomic.Bool
-	collectionScanning atomic.Bool
-	workflowScanning   atomic.Bool
-	studioSlots        = make(chan struct{}, 2)
+	studioSlots     = make(chan struct{}, 2)
+	collectionSlots = make(chan struct{}, 3)
 )
 
-func (s *Server) StartWorkers(ctx context.Context) {
-	s.recoverCollectionJobs()
-	go s.collectionWorkerLoop(ctx)
-	go s.studioWorkerLoop(ctx)
-	go s.workflowSchedulerLoop(ctx)
+func (s *Server) StartWorkers(ctx context.Context) (func(context.Context) error, error) {
+	if err := s.recoverCollectionJobs(); err != nil {
+		return nil, err
+	}
+	if err := s.recoverStudioJobs(); err != nil {
+		return nil, err
+	}
+	for _, loop := range []func(context.Context){s.collectionWorkerLoop, s.studioWorkerLoop, s.workflowSchedulerLoop} {
+		s.workers.Add(1)
+		go func(loop func(context.Context)) {
+			defer s.workers.Done()
+			loop(ctx)
+		}(loop)
+	}
+	return func(waitCtx context.Context) error {
+		done := make(chan struct{})
+		go func() { s.workers.Wait(); close(done) }()
+		select {
+		case <-done:
+			return nil
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		}
+	}, nil
 }
 
-func (s *Server) recoverCollectionJobs() {
-	s.DB.Model(&models.CollectionBatch{}).
-		Where("status = ?", "running").
-		Update("status", "queued")
+func (s *Server) recoverCollectionJobs() error {
+	var ids []uint
+	if err := s.DB.Model(&models.CollectionBatch{}).Where("status = ?", "running").Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := s.failCollection(id, "服务重启中断了采集任务，已退回本步骤冻结积分，请重新发起"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) recoverStudioJobs() error {
+	var jobs []models.StudioJob
+	if err := s.DB.Where("status = ?", "running").Find(&jobs).Error; err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		params := map[string]interface{}{}
+		if job.Tool != "clone_photo" || !job.CreditsSettled ||
+			json.Unmarshal([]byte(job.ParamsJSON), &params) != nil || !boolAsBool(params["captionRetryPending"]) {
+			if err := s.failStudioJob(job.ID, "服务重启中断了任务，已退回预冻结积分，请重新发起"); err != nil {
+				return err
+			}
+			continue
+		}
+		delete(params, "captionRetryPending")
+		params["stage"] = "completed"
+		params["photoCaptionError"] = "服务重启中断了文案重写，已保留成图，可重新生成文案"
+		encoded, _ := json.Marshal(params)
+		now := time.Now()
+		if err := s.DB.Model(&models.StudioJob{}).Where("id = ? AND status = ?", job.ID, "running").Updates(map[string]interface{}{
+			"status": "succeeded", "params_json": string(encoded), "completed_at": &now,
+			"error_message": "",
+		}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) collectionWorkerLoop(ctx context.Context) {
@@ -50,29 +103,39 @@ func (s *Server) collectionWorkerLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !collectionScanning.CompareAndSwap(false, true) {
-				continue
-			}
-			go func() {
-				defer collectionScanning.Store(false)
-				s.claimCollectionJobs(ctx)
-			}()
+			s.claimCollectionJobs(ctx)
 		}
 	}
 }
 
 func (s *Server) claimCollectionJobs(ctx context.Context) {
 	var batches []models.CollectionBatch
-	s.DB.Where("status = ?", "queued").Order("id asc").Limit(3).Find(&batches)
+	s.DB.WithContext(ctx).Where("status = ?", "queued").Order("id asc").Limit(cap(collectionSlots)).Find(&batches)
 	for _, batch := range batches {
-		res := s.DB.Model(&models.CollectionBatch{}).
+		select {
+		case <-ctx.Done():
+			return
+		case collectionSlots <- struct{}{}:
+		default:
+			return
+		}
+		res := s.DB.WithContext(ctx).Model(&models.CollectionBatch{}).
 			Where("id = ? AND status = ?", batch.ID, "queued").
 			Update("status", "running")
 		if res.Error != nil || res.RowsAffected == 0 {
+			<-collectionSlots
 			continue
 		}
 		batchID := batch.ID
+		s.workers.Add(1)
 		go func() {
+			defer s.workers.Done()
+			defer func() {
+				if reason := recover(); reason != nil {
+					s.failCollection(batchID, fmt.Sprintf("采集任务异常终止：%v", reason))
+				}
+				<-collectionSlots
+			}()
 			runCtx, cancel := context.WithTimeout(ctx, 12*time.Minute)
 			defer cancel()
 			s.processCollectionBatch(runCtx, batchID)
@@ -88,7 +151,7 @@ func (s *Server) processCollectionBatch(ctx context.Context, batchID uint) {
 	var tk models.TikhubConfig
 	s.DB.First(&tk)
 	if !tk.Enabled {
-		if !appIsDev() {
+		if !appIsDev() || batch.Mode == "workflow" {
 			s.failCollection(batchID, "后台尚未启用 TikHub 采集通道")
 			return
 		}
@@ -109,8 +172,12 @@ func (s *Server) processCollectionBatch(ctx context.Context, batchID uint) {
 		return
 	}
 
+	weights := map[string]float64{}
+	if tk.HeatWeightsJSON != "" {
+		_ = json.Unmarshal([]byte(tk.HeatWeightsJSON), &weights)
+	}
 	client, err := tikhub.New(tikhub.Config{
-		BaseURL: tk.BaseURL, APIKey: decryptSecret(tk.APIKey), ProxyURL: tk.ProxyURL,
+		BaseURL: tk.BaseURL, APIKey: decryptSecret(tk.APIKey), ProxyURL: tk.ProxyURL, HeatWeights: weights,
 	})
 	if err != nil {
 		s.failCollection(batchID, err.Error())
@@ -154,7 +221,7 @@ func (s *Server) processCollectionBatch(ctx context.Context, batchID uint) {
 }
 
 func (s *Server) persistCollectionCovers(ctx context.Context, batch models.CollectionBatch, items []tikhub.Item) ([]tikhub.Item, error) {
-	client := &http.Client{Timeout: 15 * time.Second}
+	client := egress.MediaClient(15 * time.Second)
 	for index := range items {
 		coverURL := strings.TrimSpace(items[index].CoverURL)
 		if coverURL == "" || len(items[index].ExternalID) == 0 {
@@ -203,7 +270,10 @@ func (s *Server) finishCollection(batchID uint, items []models.CollectionItem, p
 		if pages < 0 {
 			pages = 0
 		}
-		unit := creditsPerPageForBatch(tx, batch.Platform)
+		unit := int64(0)
+		if batch.Pages > 0 {
+			unit = batch.CreditsCharged / int64(batch.Pages)
+		}
 		actual := int64(pages) * unit
 		if actual > batch.CreditsCharged {
 			actual = batch.CreditsCharged
@@ -231,12 +301,15 @@ func (s *Server) finishCollection(batchID uint, items []models.CollectionItem, p
 	})
 }
 
-func (s *Server) failCollection(batchID uint, message string) {
+func (s *Server) failCollection(batchID uint, message string) error {
 	message = truncateRunes(message, 700)
-	_ = s.DB.Transaction(func(tx *gorm.DB) error {
+	return s.DB.Transaction(func(tx *gorm.DB) error {
 		var batch models.CollectionBatch
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&batch, batchID).Error; err != nil {
-			return nil
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
 		}
 		if batch.CreditsSettled {
 			return nil
@@ -251,12 +324,6 @@ func (s *Server) failCollection(batchID uint, message string) {
 			"error_message": message,
 		}).Error
 	})
-}
-
-func creditsPerPageForBatch(tx *gorm.DB, platform string) int64 {
-	var tk models.TikhubConfig
-	tx.First(&tk)
-	return creditsPerPage(tk, platform)
 }
 
 func extensionForMIME(contentType, sourceURL string) string {

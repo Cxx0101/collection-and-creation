@@ -1,15 +1,22 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"sparkstudio/backend/internal/ai"
 	"sparkstudio/backend/internal/models"
 )
 
@@ -36,9 +43,14 @@ type studioJobReq struct {
 }
 
 func (s *Server) CreateStudioJob(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)
 	var req studioJobReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		Fail(c, 400, "请求参数有误")
+		return
+	}
+	if err := validateStudioMaskRequest(c, &req); err != nil {
+		Fail(c, 400, err.Error())
 		return
 	}
 	req.Tool = strings.TrimSpace(req.Tool)
@@ -67,19 +79,24 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 		req.Duration = 60
 	}
 	u := CurrentUser(c)
+	if req.Tool == "image_inpaint" || req.Tool == "image_erase" {
+		req.Count = 1
+		if req.Params == nil {
+			req.Params = map[string]interface{}{}
+		}
+		req.Params["count"] = 1
+	}
 	modelSource := req.ModelSource
 	if modelSource == "" {
 		modelSource = "platform"
 	}
-	model, custom, err := s.resolveStudioModel(u.ID, modelSource, req.ModelID, req.Tool)
+	model, custom, protocol, err := s.resolveStudioModel(u.ID, modelSource, req.ModelID, req.Tool)
 	if err != nil {
 		Fail(c, 400, err.Error())
 		return
 	}
-	unit := int64(0)
 	modelLabel := req.ModelLabel
 	if modelSource == "platform" && model != nil {
-		unit = modelUnitCredits(model, studioResolution(req.Params))
 		if modelLabel == "" {
 			modelLabel = model.DisplayName
 		}
@@ -89,20 +106,7 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 			modelLabel = custom.DisplayName + " · " + custom.Models
 		}
 	}
-	estimated := unit
-	if model != nil {
-		switch {
-		case model.Unit == "秒" || req.Tool == "video" || req.Tool == "product":
-			estimated = unit * int64(req.Duration)
-		case model.Unit == "次" || req.Tool == "article":
-			estimated = unit
-		default:
-			estimated = unit * int64(req.Count)
-		}
-	}
-	if estimated < 0 {
-		estimated = 0
-	}
+	estimated := studioGenerationCredits(model, req.Tool, studioResolution(req.Params), req.Count, req.Duration)
 	if u.Credits < estimated {
 		Fail(c, 400, fmt.Sprintf("可用积分不足，本次预计需要 %d 积分", estimated))
 		return
@@ -115,6 +119,48 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 	paramsCopy["count"] = req.Count
 	paramsCopy["duration"] = req.Duration
 	paramsCopy["skillId"] = req.SkillID
+	if req.Tool == "image_inpaint" || req.Tool == "image_erase" {
+		req.Count = 1
+		paramsCopy["count"] = 1
+		rawReferences, _ := paramsCopy["references"].([]interface{})
+		if len(rawReferences) != 1 {
+			Fail(c, 400, "局部处理只能选择一张原图")
+			return
+		}
+		mapping, _ := rawReferences[0].(map[string]interface{})
+		assetID, _ := strconv.ParseUint(firstText(mapping["id"], mapping["assetId"]), 10, 64)
+		var source models.Asset
+		if assetID == 0 || s.DB.Where("id = ? AND owner_user_id = ? AND kind = ?", assetID, u.ID, "image").First(&source).Error != nil {
+			Fail(c, 400, "请先从个人资产库选择一张原图")
+			return
+		}
+		if !ai.ProtocolSupportsMask(protocol) {
+			Fail(c, 400, "当前模型接口不支持遮罩局部编辑，请改用 OpenAI 图片编辑协议的模型")
+			return
+		}
+		reader, err := s.openObject(c.Request.Context(), source.ObjectKey)
+		if err != nil {
+			Fail(c, 400, "原图不可读取，请重新上传")
+			return
+		}
+		data, err := io.ReadAll(io.LimitReader(reader, 20<<20+1))
+		_ = reader.Close()
+		if err != nil || len(data) == 0 || len(data) > 20<<20 {
+			Fail(c, 400, "原图不可用或超过 20 MB")
+			return
+		}
+		sourceImage, _, err := image.Decode(bytes.NewReader(data))
+		if err != nil {
+			Fail(c, 400, "局部处理暂支持 JPG 或 PNG 原图")
+			return
+		}
+		if _, err := s.prepareStudioMask(c.Request.Context(), u.ID, paramsCopy, sourceImage); err != nil {
+			Fail(c, 400, err.Error())
+			return
+		}
+		paramsCopy["sourceWidth"] = sourceImage.Bounds().Dx()
+		paramsCopy["sourceHeight"] = sourceImage.Bounds().Dy()
+	}
 	paramsJSON, _ := json.Marshal(paramsCopy)
 	toolName := req.ToolName
 	if toolName == "" {
@@ -201,11 +247,58 @@ func (s *Server) GetStudioJob(c *gin.Context) {
 	var assets []models.Asset
 	s.DB.Where("job_id = ? AND owner_user_id = ?", job.ID, u.ID).Order("id asc").Find(&assets)
 	s.resolveAssetURLs(assets)
-	var params interface{}
+	var params map[string]interface{}
 	if job.ParamsJSON != "" {
 		_ = json.Unmarshal([]byte(job.ParamsJSON), &params)
 	}
-	OK(c, gin.H{"job": job, "assets": assets, "params": params})
+	result := gin.H{"job": job, "assets": assets, "params": params}
+	if c.Query("includeReferences") == "1" {
+		references, err := s.studioJobReuseReferences(u.ID, params)
+		if err != nil {
+			Fail(c, 500, "读取原任务参考素材失败")
+			return
+		}
+		result["references"] = references
+	}
+	OK(c, result)
+}
+
+func (s *Server) studioJobReuseReferences(ownerID uint, params map[string]interface{}) ([]*models.Asset, error) {
+	raw, _ := params["references"].([]interface{})
+	raw = raw[:min(len(raw), 20)]
+	references := make([]*models.Asset, len(raw))
+	if len(raw) == 0 {
+		return references, nil
+	}
+	orderedIDs := make([]uint64, len(raw))
+	queryIDs := make([]uint64, 0, len(raw))
+	for index, entry := range raw {
+		slot, _ := entry.(map[string]interface{})
+		id, _ := strconv.ParseUint(firstText(slot["id"], slot["assetId"]), 10, 64)
+		orderedIDs[index] = id
+		if id > 0 {
+			queryIDs = append(queryIDs, id)
+		}
+	}
+	if len(queryIDs) == 0 {
+		return references, nil
+	}
+	var rows []models.Asset
+	if err := s.DB.Where("owner_user_id = ? AND id IN ?", ownerID, queryIDs).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	s.resolveAssetURLs(rows)
+	byID := make(map[uint64]*models.Asset, len(rows))
+	for index := range rows {
+		asset := &rows[index]
+		if asset.URL != "" && (asset.Kind == "image" || asset.Kind == "video") {
+			byID[uint64(asset.ID)] = asset
+		}
+	}
+	for index, id := range orderedIDs {
+		references[index] = byID[id]
+	}
+	return references, nil
 }
 
 func (s *Server) DeleteStudioJob(c *gin.Context) {
@@ -217,6 +310,17 @@ func (s *Server) DeleteStudioJob(c *gin.Context) {
 	}
 	if !canDeleteStudioJob(job.Status) {
 		Fail(c, 409, "任务仍在运行中，无法删除")
+		return
+	}
+	var activeWorkflows int64
+	if err := s.DB.Model(&models.WorkflowRun{}).
+		Where("owner_user_id = ? AND status IN ? AND (studio_job_id = ? OR analysis_job_id = ?)",
+			u.ID, []string{"queued", "running"}, job.ID, job.ID).Count(&activeWorkflows).Error; err != nil {
+		Fail(c, 500, "核对流水线状态失败")
+		return
+	}
+	if activeWorkflows > 0 {
+		Fail(c, 409, "此任务所属的流水线仍在运行，请等待本轮结束")
 		return
 	}
 	result := s.DB.Where(
@@ -234,7 +338,7 @@ func (s *Server) DeleteStudioJob(c *gin.Context) {
 	OK(c, gin.H{"deleted": true})
 }
 
-func (s *Server) resolveStudioModel(userID uint, source, modelID, tool string) (*models.ProviderModel, *models.UserProviderConfig, error) {
+func (s *Server) resolveStudioModel(userID uint, source, modelID, tool string) (*models.ProviderModel, *models.UserProviderConfig, string, error) {
 	capability := "image"
 	if tool == "video" || tool == "product" || tool == "clone_video" {
 		capability = "video"
@@ -252,16 +356,17 @@ func (s *Server) resolveStudioModel(userID uint, source, modelID, tool string) (
 			q = q.Where("id = ?", id)
 		}
 		if err := q.First(&p).Error; err != nil {
-			return nil, nil, errors.New("未找到可用的自有模型配置")
+			return nil, nil, "", errors.New("未找到可用的自有模型配置")
 		}
 		if p.Capability != capability {
-			return nil, nil, errors.New("自有模型能力与当前创作区不匹配")
+			return nil, nil, "", errors.New("自有模型能力与当前创作区不匹配")
 		}
-		return nil, &p, nil
+		return nil, &p, p.Provider, nil
 	}
 	var providers []models.ProviderConfig
 	s.DB.Preload("Models").Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&providers)
 	var fallback *models.ProviderModel
+	var fallbackProtocol string
 	preferredModelID := ""
 	switch capability {
 	case "image":
@@ -270,6 +375,8 @@ func (s *Server) resolveStudioModel(userID uint, source, modelID, tool string) (
 		preferredModelID = s.Setting("models.defaultUnderstanding", "")
 	}
 	var preferred *models.ProviderModel
+	preferredProtocol := ""
+	explicitMismatch := false
 	for i := range providers {
 		for j := range providers[i].Models {
 			m := &providers[i].Models[j]
@@ -278,24 +385,33 @@ func (s *Server) resolveStudioModel(userID uint, source, modelID, tool string) (
 			}
 			if fallback == nil && m.Capability == capability {
 				fallback = m
+				fallbackProtocol = providers[i].Provider
 			}
 			if preferred == nil && preferredModelID != "" && m.ModelID == preferredModelID && m.Capability == capability {
 				preferred = m
+				preferredProtocol = providers[i].Provider
 			}
 			if modelID != "" && m.ModelID == modelID {
 				if m.Capability == capability {
-					return m, nil, nil
+					return m, nil, providers[i].Provider, nil
 				}
+				explicitMismatch = true
 			}
 		}
 	}
+	if modelID != "" && source != "custom" {
+		if explicitMismatch {
+			return nil, nil, "", errors.New("所选模型能力与当前创作区不匹配")
+		}
+		return nil, nil, "", errors.New("所选模型已下架或不可用，请重新选择")
+	}
 	if preferred != nil {
-		return preferred, nil, nil
+		return preferred, nil, preferredProtocol, nil
 	}
 	if fallback != nil {
-		return fallback, nil, nil
+		return fallback, nil, fallbackProtocol, nil
 	}
-	return nil, nil, errors.New("后台尚未配置适用于该能力的平台模型")
+	return nil, nil, "", errors.New("后台尚未配置适用于该能力的平台模型")
 }
 
 func customModelName(value, modelsCSV string) string {

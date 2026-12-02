@@ -69,6 +69,9 @@ func decryptSecret(stored string) string {
 	if err != nil {
 		return ""
 	}
+	if len(nonce) != gcm.NonceSize() {
+		return ""
+	}
 	plain, err := gcm.Open(nil, nonce, data, nil)
 	if err != nil {
 		return ""

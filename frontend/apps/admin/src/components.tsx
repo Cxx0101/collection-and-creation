@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useAdmin } from './AppContext'
 
 export function ToastHost() {
@@ -21,6 +21,8 @@ export function Modal({
   footer,
   wide,
   onClose,
+  closeDisabled = false,
+  busy = false,
 }: {
   open: boolean
   title: string
@@ -28,14 +30,33 @@ export function Modal({
   footer?: ReactNode
   wide?: boolean
   onClose: () => void
+  closeDisabled?: boolean
+  busy?: boolean
 }) {
+  const dialog = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (open && busy) dialog.current?.focus()
+  }, [open, busy])
+
   if (!open) return null
+  const locked = closeDisabled || busy
   return (
-    <div className="modal-backdrop open" onClick={(event) => event.target === event.currentTarget && onClose()} role="dialog" aria-modal="true">
+    <div
+      ref={dialog}
+      tabIndex={-1}
+      className="modal-backdrop open"
+      onClick={(event) => !locked && event.target === event.currentTarget && onClose()}
+      onKeyDown={(event) => {
+        if (busy && (event.key === 'Tab' || event.key === 'Escape')) event.preventDefault()
+      }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+    >
       <div className={`modal-box ${wide ? 'wide' : ''}`}>
         <div className="modal-head">
           <h3>{title}</h3>
-          <button type="button" className="btn btn-outline btn-sm" onClick={onClose}>
+          <button type="button" className="btn btn-outline btn-sm" onClick={onClose} disabled={locked}>
             关闭
           </button>
         </div>
@@ -50,12 +71,16 @@ export function Confirm({
   open,
   title,
   description,
+  confirmText = '确认删除',
+  danger = true,
   onCancel,
   onConfirm,
 }: {
   open: boolean
   title: string
   description: ReactNode
+  confirmText?: string
+  danger?: boolean
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -69,8 +94,8 @@ export function Confirm({
           <button type="button" className="btn btn-outline" onClick={onCancel}>
             取消
           </button>
-          <button type="button" className="btn btn-danger-outline" onClick={onConfirm}>
-            确认删除
+          <button type="button" className={`btn ${danger ? 'btn-danger-outline' : 'btn-primary'}`} onClick={onConfirm}>
+            {confirmText}
           </button>
         </>
       }
@@ -98,6 +123,8 @@ export function StatusBadge({ status }: { status: string }) {
     disabled: '已禁用',
     pending: '待支付',
     paid: '已支付',
+    expired: '已过期',
+    closed: '已关闭',
   }
   const cls =
     status === 'succeeded' || status === 'active' || status === 'paid'

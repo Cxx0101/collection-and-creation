@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"fmt"
-	"log"
 	"os"
 	"strings"
 	"time"
@@ -17,9 +16,9 @@ const demoShowcaseVersion = "2026-11-26.1"
 
 func (s *Server) Seed() error {
 	defaults := map[string]string{
-		"registration.enabled":             "true",
+		"registration.enabled":             fmt.Sprint(appIsDev()),
 		"registration.smsRequired":         "false",
-		"registration.giftCredits":         "100",
+		"registration.giftCredits":         "0",
 		"registration.contactAdmin":        "当前已关闭短信验证码，忘记密码请联系管理员在后台重置。",
 		"sms.signName":                     "星芒创作",
 		"sms.templateCode":                 "SMS_465201",
@@ -48,6 +47,11 @@ func (s *Server) Seed() error {
 		"payment.fyepay.notifyUrl":         "",
 		"payment.fyepay.tradeIp":           "",
 	}
+	if appIsDev() {
+		defaults["registration.giftCredits"] = "100"
+	} else {
+		defaults["payment.mockMode"] = "false"
+	}
 	for k, v := range defaults {
 		var count int64
 		s.DB.Model(&models.SystemSetting{}).Where("`key` = ?", k).Count(&count)
@@ -59,19 +63,27 @@ func (s *Server) Seed() error {
 	}
 
 	var adminCount int64
-	s.DB.Model(&models.User{}).Where("role = ?", "admin").Count(&adminCount)
+	if err := s.DB.Model(&models.User{}).Where("role = ? AND status = ?", "admin", "active").Count(&adminCount).Error; err != nil {
+		return err
+	}
 	if adminCount == 0 {
-		adminPhone := env("ADMIN_INIT_PHONE", "13800000000")
+		adminPhone := strings.TrimSpace(os.Getenv("ADMIN_INIT_PHONE"))
 		adminPwd := os.Getenv("ADMIN_INIT_PASSWORD")
-		if adminPwd == "" {
-			if env("APP_ENV", "development") == "production" {
-				adminPwd = randomPassword(18)
-				log.Printf("initial administrator password (change after first login): %s", adminPwd)
-			} else {
+		if !appIsDev() {
+			if !phoneRe.MatchString(adminPhone) || len(adminPwd) < 16 || len(adminPwd) > 72 ||
+				strings.Contains(strings.ToLower(adminPwd), "change") || strings.Contains(strings.ToLower(adminPwd), "example") {
+				return fmt.Errorf("initial administrator requires a valid ADMIN_INIT_PHONE and a unique ADMIN_INIT_PASSWORD of 16 to 72 bytes")
+			}
+		} else {
+			adminPhone = defaultStr(adminPhone, "13800000000")
+			if adminPwd == "" {
 				adminPwd = "Admin@123456"
 			}
 		}
-		adminHash, _ := auth.HashPassword(adminPwd)
+		adminHash, err := auth.HashPassword(adminPwd)
+		if err != nil {
+			return fmt.Errorf("hash initial administrator password: %w", err)
+		}
 		admin := models.User{
 			Phone: adminPhone, PasswordHash: adminHash, Nickname: "系统管理员",
 			Role: "admin", Status: "active", TokenVersion: 1, Credits: 0,

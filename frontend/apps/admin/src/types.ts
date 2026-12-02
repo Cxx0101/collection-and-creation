@@ -39,6 +39,7 @@ export type PaymentOrder = {
   gateway?: 'direct' | 'fyepay' | 'mock' | string
   status: string
   payUrl?: string
+  externalTradeNo?: string
   paidAt?: string
   createdAt: string
 }
@@ -143,6 +144,10 @@ export type AdminUserBrief = {
 }
 
 export type AdminStats = {
+  revenueChangePercent: number | null
+  registrationEnabled: boolean
+  database: { version: string; inUse: number; maxOpen: number; healthy: boolean }
+  workers: { running: number; queued: number; waiting: number; active: number; activeSchedules: number }
   totalUsers: number
   activeUsers: number
   todayNewUsers: number

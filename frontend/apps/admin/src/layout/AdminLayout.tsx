@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
-import { useAdmin } from '../AppContext'
+import { DEFAULT_SITE_NAME, useAdmin } from '../AppContext'
 import {
   CardIcon,
   CpuIcon,
   DatabaseIcon,
   LogoutIcon,
   OverviewIcon,
+  PlusIcon,
   PulseIcon,
   SearchIcon,
   ShieldIcon,
@@ -31,6 +32,13 @@ const NAV = [
     ],
   },
   { section: '可观测与审计', items: [{ to: '/jobs', label: '全站任务与退费监控', Icon: PulseIcon }] },
+  {
+    section: '内容运营',
+    items: [
+      { to: '/inspirations', label: '灵感作品与提示词', Icon: PlusIcon },
+      { to: '/branding', label: '网站品牌与图标', Icon: ShieldIcon },
+    ],
+  },
 ]
 
 const MOBILE = [
@@ -39,12 +47,15 @@ const MOBILE = [
   ['/credits', '套餐支付'],
   ['/providers', '模型定价'],
   ['/collection', 'TikHub'],
+  ['/inspirations', '灵感'],
+  ['/branding', '品牌'],
   ['/storage', '存储'],
   ['/jobs', '任务'],
 ]
 
 export default function AdminLayout() {
-  const { user, logout } = useAdmin()
+  const { user, branding, logout } = useAdmin()
+  const brandLabel = `${branding?.name || DEFAULT_SITE_NAME} · 统一管理后台`
   const navigate = useNavigate()
   const [menuOpen, setMenuOpen] = useState(false)
   const userMenuRef = useRef<HTMLDivElement>(null)
@@ -65,7 +76,7 @@ export default function AdminLayout() {
           <span className="brand-mark" aria-hidden="true">
             <ShieldIcon size={18} />
           </span>
-          <span>星芒创作 · 统一管理后台</span>
+          <span className="admin-brand-name" title={brandLabel}>{brandLabel}</span>
         </div>
         <div className="topbar-actions">
           <a className="btn btn-outline btn-sm" href="/" target="_blank" rel="noreferrer">

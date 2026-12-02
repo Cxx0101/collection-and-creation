@@ -29,40 +29,9 @@ func (s *Server) ListAssets(c *gin.Context) {
 	OK(c, list)
 }
 
-type assetRecordReq struct {
-	Name   string `json:"name"`
-	Kind   string `json:"kind"`
-	Source string `json:"source"`
-	Size   string `json:"size"`
-	URL    string `json:"url"`
-	Seed   int    `json:"seed"`
-}
-
-func (s *Server) CreateAssetRecord(c *gin.Context) {
-	var req assetRecordReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
-		Fail(c, 400, "素材名称不能为空")
-		return
-	}
-	u := CurrentUser(c)
-	kind := req.Kind
-	if kind == "" {
-		kind = "image"
-	}
-	source := req.Source
-	if source == "" {
-		source = "个人上传"
-	}
-	a := models.Asset{OwnerUserID: u.ID, Name: req.Name, Kind: kind, Source: source, Size: defaultStr(req.Size, "0 KB"), URL: req.URL, Seed: req.Seed}
-	if err := s.DB.Create(&a).Error; err != nil {
-		Fail(c, 500, "资产创建失败")
-		return
-	}
-	OK(c, a)
-}
-
 func (s *Server) UploadAsset(c *gin.Context) {
 	u := CurrentUser(c)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 201<<20)
 	fh, err := c.FormFile("file")
 	if err != nil {
 		Fail(c, 400, "请选择需要上传的文件")
@@ -78,6 +47,10 @@ func (s *Server) UploadAsset(c *gin.Context) {
 		Fail(c, 400, "仅支持 JPG / PNG / WebP / GIF、MP4 / MOV / WebM、Markdown / TXT 文件")
 		return
 	}
+	if strings.HasPrefix(contentType, "image/") && fh.Size > 20<<20 {
+		Fail(c, 400, "单张图片不能超过 20 MB")
+		return
+	}
 	name := c.PostForm("name")
 	if name == "" {
 		name = fh.Filename
@@ -89,6 +62,18 @@ func (s *Server) UploadAsset(c *gin.Context) {
 		return
 	}
 	defer file.Close()
+	if strings.HasPrefix(contentType, "image/") {
+		var signature [512]byte
+		size, readErr := file.Read(signature[:])
+		if size == 0 || (readErr != nil && readErr != io.EOF) || http.DetectContentType(signature[:size]) != contentType {
+			Fail(c, 400, "图片内容与文件格式不匹配")
+			return
+		}
+		if _, err := file.Seek(0, io.SeekStart); err != nil {
+			Fail(c, 400, "无法读取上传图片")
+			return
+		}
+	}
 	if err := s.putObject(c.Request.Context(), objectKey, file, fh.Size, contentType); err != nil {
 		Fail(c, 500, "对象存储上传失败："+err.Error())
 		return

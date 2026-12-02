@@ -80,7 +80,6 @@ function modelResolutionCredits(model: ProviderModel, resolution: string) {
 export default function ProvidersPage() {
   const { toast } = useAdmin()
   const [providers, setProviders] = useState<Provider[]>([])
-  const [settings, setSettings] = useState<Record<string, string>>({})
   const [providerOpen, setProviderOpen] = useState(false)
   const [providerEdit, setProviderEdit] = useState<Provider | null>(null)
   const [providerForm, setProviderForm] = useState(EMPTY_PROVIDER)
@@ -103,7 +102,6 @@ export default function ProvidersPage() {
         api<SettingsPayload>('/admin/settings'),
       ])
       setProviders(providerList)
-      setSettings(settingsData.settings)
       const defaultUnderstanding = providerList
         .filter((provider) => provider.enabled)
         .flatMap((provider) => provider.models)
@@ -300,12 +298,10 @@ export default function ProvidersPage() {
     setBusy(true)
     try {
       const next = {
-        ...settings,
         'models.defaultUnderstanding': defaults.understanding,
         'models.defaultImage': defaults.image,
       }
       await put('/admin/settings', { settings: next })
-      setSettings(next)
       toast('全局默认平台模型路由已保存', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '默认模型保存失败', 'error')

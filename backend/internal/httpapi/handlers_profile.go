@@ -2,12 +2,12 @@ package httpapi
 
 import (
 	"fmt"
-	"net"
 	"net/url"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 
+	"sparkstudio/backend/internal/egress"
 	"sparkstudio/backend/internal/models"
 )
 
@@ -61,7 +61,11 @@ func (s *Server) CreateUserProvider(c *gin.Context) {
 		Fail(c, 500, "密钥加密失败")
 		return
 	}
-	secretKey, _ := encryptSecret(strings.TrimSpace(req.SecretKey))
+	secretKey, err := encryptSecret(strings.TrimSpace(req.SecretKey))
+	if err != nil {
+		Fail(c, 500, "密钥加密失败")
+		return
+	}
 	row := models.UserProviderConfig{
 		OwnerUserID: u.ID, Provider: req.Provider, DisplayName: req.DisplayName,
 		BaseURL: strings.TrimRight(req.BaseURL, "/"), APIKey: apiKey, SecretKey: secretKey,
@@ -93,10 +97,20 @@ func (s *Server) UpdateUserProvider(c *gin.Context) {
 	row.Provider, row.DisplayName, row.BaseURL = req.Provider, req.DisplayName, strings.TrimRight(req.BaseURL, "/")
 	row.Models, row.Capability, row.Enabled = req.Models, req.Capability, req.Enabled
 	if strings.TrimSpace(req.APIKey) != "" {
-		row.APIKey, _ = encryptSecret(strings.TrimSpace(req.APIKey))
+		encrypted, err := encryptSecret(strings.TrimSpace(req.APIKey))
+		if err != nil {
+			Fail(c, 500, "密钥加密失败")
+			return
+		}
+		row.APIKey = encrypted
 	}
 	if strings.TrimSpace(req.SecretKey) != "" {
-		row.SecretKey, _ = encryptSecret(strings.TrimSpace(req.SecretKey))
+		encrypted, err := encryptSecret(strings.TrimSpace(req.SecretKey))
+		if err != nil {
+			Fail(c, 500, "密钥加密失败")
+			return
+		}
+		row.SecretKey = encrypted
 	}
 	if err := s.DB.Save(&row).Error; err != nil {
 		Fail(c, 500, "自有模型配置保存失败")
@@ -194,28 +208,10 @@ func validateProviderBaseURL(raw string) error {
 	if u.User != nil {
 		return fmt.Errorf("Base URL 不允许包含用户名或密码")
 	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" {
-		return fmt.Errorf("请填写有效的 Base URL")
-	}
-	if !appIsDev() && isPrivateProviderHost(host) {
-		return fmt.Errorf("不允许使用内网或回环地址")
+	if err := egress.ValidateURL(raw); err != nil {
+		return err
 	}
 	return nil
-}
-
-func isPrivateProviderHost(host string) bool {
-	host = strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
 }
 
 type wechatReq struct {
@@ -243,7 +239,11 @@ func (s *Server) CreateWechat(c *gin.Context) {
 		return
 	}
 	u := CurrentUser(c)
-	secret, _ := encryptSecret(strings.TrimSpace(req.AppSecret))
+	secret, err := encryptSecret(strings.TrimSpace(req.AppSecret))
+	if err != nil {
+		Fail(c, 500, "密钥加密失败")
+		return
+	}
 	row := models.WechatAccount{OwnerUserID: u.ID, AccountName: req.AccountName, AppID: req.AppID, AppSecret: secret, Enabled: req.Enabled}
 	if err := s.DB.Create(&row).Error; err != nil {
 		Fail(c, 500, "公众号绑定失败")
@@ -266,9 +266,17 @@ func (s *Server) UpdateWechat(c *gin.Context) {
 	}
 	row.AccountName, row.AppID, row.Enabled = req.AccountName, req.AppID, req.Enabled
 	if strings.TrimSpace(req.AppSecret) != "" {
-		row.AppSecret, _ = encryptSecret(strings.TrimSpace(req.AppSecret))
+		encrypted, err := encryptSecret(strings.TrimSpace(req.AppSecret))
+		if err != nil {
+			Fail(c, 500, "密钥加密失败")
+			return
+		}
+		row.AppSecret = encrypted
 	}
-	s.DB.Save(&row)
+	if err := s.DB.Save(&row).Error; err != nil {
+		Fail(c, 500, "公众号绑定保存失败")
+		return
+	}
 	OK(c, gin.H{"updated": true})
 }
 

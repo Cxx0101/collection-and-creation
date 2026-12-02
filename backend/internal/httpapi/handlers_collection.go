@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -23,7 +24,10 @@ var collectionPlatformNames = map[string]string{
 func (s *Server) ListBatches(c *gin.Context) {
 	u := CurrentUser(c)
 	var list []models.CollectionBatch
-	s.DB.Where("owner_user_id = ?", u.ID).Order("id desc").Limit(50).Find(&list)
+	if err := s.DB.Where("owner_user_id = ?", u.ID).Order("id desc").Limit(50).Find(&list).Error; err != nil {
+		Fail(c, http.StatusInternalServerError, "读取采集批次失败")
+		return
+	}
 	OK(c, list)
 }
 
@@ -49,8 +53,8 @@ func (s *Server) CreateBatch(c *gin.Context) {
 		Fail(c, 400, "请选择支持的采集平台")
 		return
 	}
-	if req.Keyword == "" {
-		Fail(c, 400, "请输入采集关键词")
+	if req.Keyword == "" || utf8.RuneCountInString(req.Keyword) > 128 {
+		Fail(c, 400, "采集关键词应为 1–128 字")
 		return
 	}
 	if req.Pages < 1 {
@@ -62,15 +66,31 @@ func (s *Server) CreateBatch(c *gin.Context) {
 	if req.Limit < 1 {
 		req.Limit = 40
 	}
-	if req.Limit > 500 {
-		req.Limit = 500
+	maxLimit := req.Pages * 40
+	if maxLimit > 500 {
+		maxLimit = 500
+	}
+	if req.Limit > maxLimit {
+		req.Limit = maxLimit
 	}
 	if req.ContentType == "" {
 		req.ContentType = "video"
 	}
+	if req.ContentType != "video" && req.ContentType != "image" {
+		Fail(c, 400, "作品形态仅支持短视频或图文笔记")
+		return
+	}
+	if req.Days < 0 || req.Days > 365 {
+		Fail(c, 400, "发布时间范围应为 0–365 天")
+		return
+	}
+	req.Mode = ""
 
 	var tk models.TikhubConfig
-	s.DB.First(&tk)
+	if err := s.DB.First(&tk).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		Fail(c, http.StatusServiceUnavailable, "采集配置暂不可用")
+		return
+	}
 	isDev := env("APP_ENV", "development") != "production"
 	if !tk.Enabled && !isDev {
 		Fail(c, 400, "后台尚未启用 TikHub 采集通道")
@@ -91,13 +111,7 @@ func (s *Server) CreateBatch(c *gin.Context) {
 	}
 
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&batch).Error; err != nil {
-			return err
-		}
-		if err := s.reserveCredits(tx, u.ID, reserved, "tikhub_collect", fmt.Sprint(batch.ID), fmt.Sprintf("TikHub 采集最多 %d 页 · 单价 %d 积分", req.Pages, unit)); err != nil {
-			return err
-		}
-		return nil
+		return s.insertCollectionBatch(tx, &batch, unit)
 	})
 	if err != nil {
 		if err == errInsufficientCredits {
@@ -113,28 +127,37 @@ func (s *Server) CreateBatch(c *gin.Context) {
 	OK(c, gin.H{"batch": batch, "user": balance})
 }
 
+func (s *Server) insertCollectionBatch(tx *gorm.DB, batch *models.CollectionBatch, unit int64) error {
+	if err := tx.Create(batch).Error; err != nil {
+		return err
+	}
+	return s.reserveCredits(tx, batch.OwnerUserID, batch.CreditsCharged, "tikhub_collect", fmt.Sprint(batch.ID), fmt.Sprintf("TikHub 采集最多 %d 页 · 单价 %d 积分", batch.Pages, unit))
+}
+
 func (s *Server) ListBatchItems(c *gin.Context) {
 	u := CurrentUser(c)
 	var batch models.CollectionBatch
 	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&batch).Error; err != nil {
-		Fail(c, 404, "采集批次不存在")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			Fail(c, http.StatusNotFound, "采集批次不存在")
+		} else {
+			Fail(c, http.StatusInternalServerError, "读取采集批次失败")
+		}
 		return
 	}
 	var items []models.CollectionItem
-	s.DB.Where("batch_id = ? AND owner_user_id = ?", batch.ID, u.ID).Order("heat desc, id desc").Find(&items)
+	if err := s.DB.Where("batch_id = ? AND owner_user_id = ?", batch.ID, u.ID).Order("heat desc, id desc").Find(&items).Error; err != nil {
+		Fail(c, http.StatusInternalServerError, "读取批次作品失败")
+		return
+	}
 	OK(c, gin.H{"batch": batch, "items": items})
 }
 
 func (s *Server) DeleteBatch(c *gin.Context) {
 	u := CurrentUser(c)
-	var batch models.CollectionBatch
-	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&batch).Error; err != nil {
-		Fail(c, 404, "采集批次不存在")
-		return
-	}
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
 		var current models.CollectionBatch
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND owner_user_id = ?", batch.ID, u.ID).First(&current).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&current).Error; err != nil {
 			return err
 		}
 		if !current.CreditsSettled && current.CreditsCharged > 0 {
@@ -142,12 +165,16 @@ func (s *Server) DeleteBatch(c *gin.Context) {
 				return err
 			}
 		}
-		if err := tx.Where("batch_id = ? AND owner_user_id = ?", batch.ID, u.ID).Delete(&models.CollectionItem{}).Error; err != nil {
+		if err := tx.Where("batch_id = ? AND owner_user_id = ?", current.ID, u.ID).Delete(&models.CollectionItem{}).Error; err != nil {
 			return err
 		}
-		return tx.Delete(&batch).Error
+		return tx.Delete(&current).Error
 	})
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			Fail(c, http.StatusNotFound, "采集批次不存在")
+			return
+		}
 		Fail(c, 500, "删除采集批次失败")
 		return
 	}
@@ -171,19 +198,37 @@ func (s *Server) ListAllItems(c *gin.Context) {
 		sort = "id desc"
 	}
 	var list []models.CollectionItem
-	q.Order(sort).Limit(500).Find(&list)
+	if err := q.Order(sort).Limit(500).Find(&list).Error; err != nil {
+		Fail(c, http.StatusInternalServerError, "读取采集作品失败")
+		return
+	}
 	OK(c, list)
 }
 
 func (s *Server) DeleteItem(c *gin.Context) {
 	u := CurrentUser(c)
-	res := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).Delete(&models.CollectionItem{})
-	if res.Error != nil {
-		Fail(c, http.StatusInternalServerError, "删除采集内容失败")
+	err := s.DB.Transaction(func(tx *gorm.DB) error {
+		var item models.CollectionItem
+		if err := tx.Select("id", "batch_id").Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&item).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.CollectionBatch{}).
+			Where("id = ? AND owner_user_id = ? AND item_count > 0", item.BatchID, u.ID).
+			UpdateColumn("item_count", gorm.Expr("item_count - 1")).Error; err != nil {
+			return err
+		}
+		result := tx.Where("owner_user_id = ?", u.ID).Delete(&item)
+		if result.Error == nil && result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return result.Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		Fail(c, http.StatusNotFound, "采集内容不存在")
 		return
 	}
-	if res.RowsAffected == 0 {
-		Fail(c, http.StatusNotFound, "采集内容不存在")
+	if err != nil {
+		Fail(c, http.StatusInternalServerError, "删除采集内容失败")
 		return
 	}
 	OK(c, gin.H{"deleted": true})

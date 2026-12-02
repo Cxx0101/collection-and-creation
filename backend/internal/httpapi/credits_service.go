@@ -11,6 +11,7 @@ import (
 )
 
 var errInsufficientCredits = errors.New("积分余额不足")
+var errAccountInactive = errors.New("账号已停用")
 
 // reserveCredits moves credits from the available balance to the frozen balance.
 // It must be called inside a transaction so the balance and ledger stay consistent.
@@ -21,6 +22,9 @@ func (s *Server) reserveCredits(tx *gorm.DB, userID uint, amount int64, bizType,
 	var user models.User
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, userID).Error; err != nil {
 		return err
+	}
+	if user.Status != "active" {
+		return errAccountInactive
 	}
 	if amount == 0 {
 		return nil

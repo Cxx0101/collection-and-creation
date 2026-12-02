@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"sparkstudio/backend/internal/egress"
 )
 
 func newSmsCode() (string, error) {
@@ -79,7 +81,7 @@ func sendSmsCode(ctx context.Context, phone, code, configuredSignName, configure
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	resp, err := egress.Client(15 * time.Second).Do(req)
 	if err != nil {
 		return fmt.Errorf("短信网关连接失败：%w", err)
 	}

@@ -59,7 +59,6 @@ export default function LoginPage() {
           </span>
           <div>
             <h2>管理员登录</h2>
-            <p>仅 role=admin 的账号可以进入此控制台</p>
           </div>
         </div>
         {error ? <div className="admin-login-error">{error}</div> : null}
@@ -76,9 +75,6 @@ export default function LoginPage() {
             {busy ? '正在验证权限…' : '进入管理后台'}
           </button>
         </form>
-        <div className="help-text" style={{ lineHeight: 1.7 }}>
-          C 端用户账号无法进入此后台。管理后台与前台分属不同入口、不同构建产物，但共用同一套 Go API 与 MySQL 数据。
-        </div>
       </div>
     </div>
   )

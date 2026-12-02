@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -29,6 +30,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"sparkstudio/backend/internal/egress"
 	"sparkstudio/backend/internal/models"
 )
 
@@ -60,6 +62,9 @@ func qrDataURI(content string) (string, error) {
 }
 
 func hydrateOrderQRCode(order *models.PaymentOrder) {
+	if order != nil && order.Status == "pending" && !order.ExpiresAt.IsZero() && !time.Now().Before(order.ExpiresAt) {
+		order.Status, order.PayURL = "expired", ""
+	}
 	if order == nil || order.Status != "pending" || order.PayMode != "qrcode" || strings.TrimSpace(order.PayURL) == "" {
 		if order != nil {
 			order.QRCodeURL = ""
@@ -120,7 +125,7 @@ func (s *Server) createAlipayPayment(ctx context.Context, order *models.PaymentO
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=utf-8")
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := egress.Client(20 * time.Second).Do(req)
 	if err != nil {
 		return fmt.Errorf("连接支付宝开放平台失败：%w", err)
 	}
@@ -169,6 +174,7 @@ func (s *Server) createWechatPayment(ctx context.Context, order *models.PaymentO
 		"description":  truncateRunes("星芒创作积分-"+order.PackageName, 127),
 		"out_trade_no": order.OrderNo,
 		"notify_url":   s.paymentNotifyURL("wechat"),
+		"time_expire":  order.ExpiresAt.Format(time.RFC3339),
 		"amount": map[string]interface{}{
 			"total":    order.AmountCents,
 			"currency": "CNY",
@@ -202,7 +208,7 @@ func (s *Server) createWechatPayment(ctx context.Context, order *models.PaymentO
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "SparkStudio/1.0")
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := egress.Client(20 * time.Second).Do(req)
 	if err != nil {
 		return fmt.Errorf("连接微信支付接口失败：%w", err)
 	}
@@ -228,7 +234,13 @@ func (s *Server) createWechatPayment(ctx context.Context, order *models.PaymentO
 	return nil
 }
 
+var errPaymentExpired = errors.New("订单已过期，请重新下单")
+
 func (s *Server) settlePaidOrder(orderNo, channel, tradeNo string, amountCents int64, via string) (models.PaymentOrder, error) {
+	return s.settlePaidOrderWithOperator(orderNo, channel, tradeNo, amountCents, via, 0)
+}
+
+func (s *Server) settlePaidOrderWithOperator(orderNo, channel, tradeNo string, amountCents int64, via string, operatorID uint) (models.PaymentOrder, error) {
 	var result models.PaymentOrder
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
 		var order models.PaymentOrder
@@ -236,17 +248,82 @@ func (s *Server) settlePaidOrder(orderNo, channel, tradeNo string, amountCents i
 			return err
 		}
 		result = order
-		if order.Status == "paid" {
-			return nil
-		}
-		if order.Status != "pending" {
-			return fmt.Errorf("订单状态不可入账：%s", order.Status)
-		}
-		if channel != "" && order.Channel != channel {
+		if channel == "" || order.Channel != channel {
 			return errors.New("支付渠道与订单不一致")
 		}
-		if amountCents > 0 && order.AmountCents != amountCents {
+		if amountCents <= 0 || order.AmountCents != amountCents {
 			return errors.New("支付金额与订单金额不一致")
+		}
+		gateway := order.Gateway
+		if gateway == "" {
+			gateway = "direct"
+			if strings.HasPrefix(order.PayURL, "/credits?mockOrder=") {
+				gateway = "mock"
+			}
+		}
+		var verified bool
+		switch via {
+		case "alipay_notify", "wechat_notify":
+			verified = true
+			if gateway != "direct" {
+				return errors.New("直连支付回调与订单网关不一致")
+			}
+		case "fyepay_notify", "fyepay_query":
+			verified = true
+			if gateway != "fyepay" {
+				return errors.New("聚合支付结果与订单网关不一致")
+			}
+		case "mock":
+			if gateway != "mock" {
+				return errors.New("该订单不支持模拟支付")
+			}
+			if order.Status != "paid" && !time.Now().Before(order.ExpiresAt) {
+				return errPaymentExpired
+			}
+		case "admin":
+			if strings.TrimSpace(tradeNo) == "" || operatorID == 0 {
+				return errors.New("人工核销必须填写真实支付交易号")
+			}
+		default:
+			return errors.New("未知支付入账来源")
+		}
+		if order.Status != "pending" && order.Status != "paid" && !(verified && order.Status == "failed") {
+			return fmt.Errorf("订单状态不可入账：%s", order.Status)
+		}
+		if verified {
+			tradeNo = strings.TrimSpace(tradeNo)
+			if tradeNo == "" || len(tradeNo) > 128 {
+				return errors.New("支付交易号无效")
+			}
+			if order.Status == "paid" && order.ExternalTradeNo != tradeNo &&
+				order.ExternalTradeNo != "admin-"+order.OrderNo {
+				return errors.New("已入账订单的支付交易号不一致")
+			}
+			if err := claimPaymentTrade(tx, order, gateway, tradeNo); err != nil {
+				return err
+			}
+		}
+		if via == "admin" {
+			tradeNo = strings.TrimSpace(tradeNo)
+			if len(tradeNo) > 128 {
+				return errors.New("支付交易号无效")
+			}
+			if order.Status == "paid" && order.ExternalTradeNo != tradeNo && !strings.HasPrefix(order.ExternalTradeNo, "admin-") {
+				return errors.New("已入账订单的支付交易号不一致")
+			}
+			if err := claimPaymentTrade(tx, order, gateway, tradeNo); err != nil {
+				return err
+			}
+		}
+		if order.Status == "paid" {
+			if verified && order.ExternalTradeNo != tradeNo {
+				order.ExternalTradeNo = tradeNo
+				if err := tx.Model(&order).Update("external_trade_no", tradeNo).Error; err != nil {
+					return err
+				}
+				result = order
+			}
+			return nil
 		}
 		var user models.User
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, order.UserID).Error; err != nil {
@@ -271,7 +348,8 @@ func (s *Server) settlePaidOrder(orderNo, channel, tradeNo string, amountCents i
 		}
 		detail, _ := json.Marshal(map[string]interface{}{
 			"channel": order.Channel, "amountCents": order.AmountCents, "via": via,
-			"tradeNo": tradeNo,
+			"tradeNo": tradeNo, "confirmedAfterExpiry": now.After(order.ExpiresAt),
+			"operatorId": operatorID,
 		})
 		if err := tx.Create(&models.CreditTransaction{
 			UserID: user.ID, Kind: "recharge", BizType: "payment_order", BizID: order.OrderNo,
@@ -285,6 +363,40 @@ func (s *Server) settlePaidOrder(orderNo, channel, tradeNo string, amountCents i
 		return nil
 	})
 	return result, err
+}
+
+func claimPaymentTrade(tx *gorm.DB, order models.PaymentOrder, gateway, tradeNo string) error {
+	namespace := gateway
+	if gateway == "direct" {
+		namespace = order.Channel
+	}
+	hash := sha256.Sum256([]byte(namespace + "\x00" + strings.ToLower(tradeNo)))
+	key := hex.EncodeToString(hash[:])
+	var existing int64
+	query := tx.Model(&models.PaymentOrder{}).Where("id <> ? AND status = ? AND external_trade_no = ?",
+		order.ID, "paid", tradeNo)
+	if gateway == "direct" {
+		query = query.Where("channel = ? AND (gateway IN ? OR gateway IS NULL)", order.Channel, []string{"direct", ""})
+	} else {
+		query = query.Where("gateway = ?", gateway)
+	}
+	if err := query.Count(&existing).Error; err != nil {
+		return err
+	}
+	if existing > 0 {
+		return errors.New("该支付交易号已用于其他订单")
+	}
+	claim := models.PaymentTrade{Key: key, OrderNo: order.OrderNo}
+	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&claim).Error; err != nil {
+		return err
+	}
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&claim, "`key` = ?", key).Error; err != nil {
+		return err
+	}
+	if claim.OrderNo != order.OrderNo {
+		return errors.New("该支付交易号已用于其他订单")
+	}
+	return nil
 }
 
 func paymentChannelLabel(channel string) string {

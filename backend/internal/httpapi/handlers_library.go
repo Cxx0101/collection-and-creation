@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -76,74 +78,289 @@ func (s *Server) DeleteSkill(c *gin.Context) {
 }
 
 type workflowReq struct {
-	Name             string          `json:"name"`
-	Schedule         string          `json:"schedule"`
-	Enabled          bool            `json:"enabled"`
-	Nodes            json.RawMessage `json:"nodes"`
-	EstimatedCredits int             `json:"estimatedCredits"`
+	Name           string           `json:"name"`
+	Schedule       string           `json:"schedule"`
+	ScheduleConfig workflowSchedule `json:"scheduleConfig"`
+	Enabled        bool             `json:"enabled"`
+	Settings       workflowSettings `json:"settings"`
+}
+
+type workflowView struct {
+	models.Workflow
+	Configured     bool                `json:"configured"`
+	Config         *workflowSettings   `json:"config,omitempty"`
+	LatestRun      *models.WorkflowRun `json:"latestRun,omitempty"`
+	ScheduleConfig workflowSchedule    `json:"scheduleConfig"`
+	NextRunAt      *time.Time          `json:"nextRunAt,omitempty"`
 }
 
 func (s *Server) ListWorkflows(c *gin.Context) {
 	u := CurrentUser(c)
 	var list []models.Workflow
-	s.DB.Where("owner_user_id = ?", u.ID).Order("id desc").Find(&list)
-	OK(c, list)
+	if err := s.DB.Where("owner_user_id = ?", u.ID).Order("id desc").Find(&list).Error; err != nil {
+		Fail(c, 500, "流水线加载失败")
+		return
+	}
+	latestIDs := s.DB.Model(&models.WorkflowRun{}).Select("MAX(id)").Where("owner_user_id = ?", u.ID).Group("workflow_id")
+	var runs []models.WorkflowRun
+	if err := s.DB.Where("id IN (?)", latestIDs).Find(&runs).Error; err != nil {
+		Fail(c, 500, "流水线状态加载失败")
+		return
+	}
+	runByWorkflow := make(map[uint]*models.WorkflowRun, len(runs))
+	for index := range runs {
+		runByWorkflow[runs[index].WorkflowID] = &runs[index]
+	}
+	response := make([]workflowView, 0, len(list))
+	for _, row := range list {
+		view := newWorkflowView(row)
+		view.LatestRun = runByWorkflow[row.ID]
+		response = append(response, view)
+	}
+	OK(c, response)
+}
+
+func newWorkflowView(row models.Workflow) workflowView {
+	view := workflowView{Workflow: row}
+	if settings, err := decodeWorkflowSettings(row.SettingsJSON); err == nil {
+		view.Configured, view.Config = true, &settings
+		if _, next := workflowScheduleTimes(row, time.Now()); !next.IsZero() {
+			view.NextRunAt = &next
+		}
+	}
+	view.ScheduleConfig, _ = readWorkflowSchedule(row)
+	return view
+}
+
+func (s *Server) workflowFromRequest(u uint, req workflowReq) (models.Workflow, error) {
+	name := strings.TrimSpace(req.Name)
+	if name == "" || utf8.RuneCountInString(name) > 64 {
+		return models.Workflow{}, errors.New("流水线名称应为 1–64 字")
+	}
+	schedule, err := normalizeWorkflowSchedule(req.Schedule, req.ScheduleConfig)
+	if err != nil {
+		return models.Workflow{}, err
+	}
+	if err := validateWorkflowSettings(&req.Settings); err != nil {
+		return models.Workflow{}, err
+	}
+	estimate, err := s.workflowCredits(u, req.Settings, false)
+	if err != nil {
+		return models.Workflow{}, err
+	}
+	nodes := []string{"trigger"}
+	if req.Settings.Collection != nil {
+		nodes = append(nodes, "collect")
+	}
+	if req.Settings.Generation != nil {
+		if req.Settings.Generation.cloneMode() != "" {
+			nodes = append(nodes, "analyze")
+		}
+		nodes = append(nodes, "generate")
+	}
+	nodes = append(nodes, "archive")
+	nodeJSON, _ := json.Marshal(nodes)
+	settingsJSON, _ := json.Marshal(req.Settings)
+	scheduleJSON, _ := json.Marshal(schedule)
+	now := time.Now()
+	return models.Workflow{
+		OwnerUserID: u, Name: name, Schedule: req.Schedule, ScheduleJSON: string(scheduleJSON), Enabled: req.Enabled, ScheduleSince: &now,
+		NodesJSON: string(nodeJSON), SettingsJSON: string(settingsJSON), EstimatedCredits: int(estimate),
+	}, nil
 }
 
 func (s *Server) CreateWorkflow(c *gin.Context) {
 	var req workflowReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
-		Fail(c, 400, "流水线名称不能为空")
+	if err := c.ShouldBindJSON(&req); err != nil {
+		Fail(c, 400, "流水线配置格式无效")
 		return
 	}
-	if req.EstimatedCredits < 0 {
-		req.EstimatedCredits = 0
-	}
 	u := CurrentUser(c)
-	nodes := string(req.Nodes)
-	if nodes == "" || nodes == "null" {
-		nodes = `["trigger","collect","archive"]`
+	row, err := s.workflowFromRequest(u.ID, req)
+	if err != nil {
+		Fail(c, 400, err.Error())
+		return
 	}
-	row := models.Workflow{
-		OwnerUserID: u.ID, Name: strings.TrimSpace(req.Name), Schedule: req.Schedule,
-		Enabled: req.Enabled, NodesJSON: nodes, EstimatedCredits: req.EstimatedCredits,
+	if !workflowOnceIsFuture(row, time.Now()) {
+		Fail(c, 400, errWorkflowPastOnce.Error())
+		return
 	}
-	if err := s.DB.Create(&row).Error; err != nil {
+	err = s.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&row).Error; err != nil {
+			return err
+		}
+		if !req.Enabled {
+			row.Enabled = false
+			return tx.Model(&row).UpdateColumn("enabled", false).Error
+		}
+		return nil
+	})
+	if err != nil {
 		Fail(c, 500, "流水线创建失败")
 		return
 	}
-	OK(c, row)
+	OK(c, newWorkflowView(row))
 }
 
 func (s *Server) UpdateWorkflow(c *gin.Context) {
 	var req workflowReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
-		Fail(c, 400, "流水线名称不能为空")
+	if err := c.ShouldBindJSON(&req); err != nil {
+		Fail(c, 400, "流水线配置格式无效")
 		return
 	}
 	u := CurrentUser(c)
+	updated, err := s.workflowFromRequest(u.ID, req)
+	if err != nil {
+		Fail(c, 400, err.Error())
+		return
+	}
 	var row models.Workflow
-	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&row).Error; err != nil {
+	err = s.DB.Transaction(func(tx *gorm.DB) error {
+		current, err := lockWorkflow(tx, u.ID, IDParam(c, "id"))
+		if err != nil {
+			return err
+		}
+		running, err := workflowActive(tx, current.ID)
+		if err != nil {
+			return err
+		}
+		if running {
+			return errWorkflowRunning
+		}
+		updates := map[string]interface{}{
+			"name": updated.Name, "schedule": updated.Schedule, "schedule_json": updated.ScheduleJSON, "enabled": updated.Enabled,
+			"nodes_json": updated.NodesJSON, "settings_json": updated.SettingsJSON, "estimated_credits": updated.EstimatedCredits,
+		}
+		currentSchedule, _ := readWorkflowSchedule(current)
+		currentScheduleJSON, _ := json.Marshal(currentSchedule)
+		scheduleChanged := current.Schedule != updated.Schedule || string(currentScheduleJSON) != updated.ScheduleJSON
+		restarting := !current.Enabled && updated.Enabled && (current.Schedule != "once" || current.LastScheduleAt == nil)
+		reset := current.ScheduleSince == nil || restarting || scheduleChanged
+		if reset && !workflowOnceIsFuture(updated, time.Now()) {
+			return errWorkflowPastOnce
+		}
+		if reset {
+			updates["schedule_since"] = updated.ScheduleSince
+			updates["last_schedule_at"] = nil
+		}
+		if err := tx.Model(&current).Updates(updates).Error; err != nil {
+			return err
+		}
+		row = current
+		return nil
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "流水线不存在")
 		return
 	}
-	row.Name, row.Schedule, row.Enabled = strings.TrimSpace(req.Name), req.Schedule, req.Enabled
-	row.EstimatedCredits = req.EstimatedCredits
-	if len(req.Nodes) > 0 && string(req.Nodes) != "null" {
-		row.NodesJSON = string(req.Nodes)
+	if errors.Is(err, errWorkflowRunning) {
+		Fail(c, 409, "流水线正在运行，请等待本轮结束后再修改或启停")
+		return
 	}
-	if err := s.DB.Save(&row).Error; err != nil {
+	if errors.Is(err, errWorkflowPastOnce) {
+		Fail(c, 400, err.Error())
+		return
+	}
+	if err != nil {
 		Fail(c, 500, "流水线保存失败")
 		return
 	}
-	OK(c, row)
+	OK(c, newWorkflowView(row))
+}
+
+func (s *Server) UpdateWorkflowEnabled(c *gin.Context) {
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Enabled == nil {
+		Fail(c, 400, "请指定流水线启停状态")
+		return
+	}
+	var row models.Workflow
+	var configurationError error
+	err := s.DB.Transaction(func(tx *gorm.DB) error {
+		current, err := lockWorkflow(tx, CurrentUser(c).ID, IDParam(c, "id"))
+		if err != nil {
+			return err
+		}
+		running, err := workflowActive(tx, current.ID)
+		if err != nil {
+			return err
+		}
+		if running {
+			return errWorkflowRunning
+		}
+		row = current
+		if *req.Enabled {
+			if _, configurationError = decodeWorkflowSettings(row.SettingsJSON); configurationError != nil {
+				return configurationError
+			}
+		}
+		if row.Enabled == *req.Enabled {
+			return nil
+		}
+		updates := map[string]interface{}{"enabled": *req.Enabled}
+		if *req.Enabled {
+			now := time.Now()
+			if !workflowOnceIsFuture(row, now) && row.LastScheduleAt == nil {
+				return errWorkflowPastOnce
+			}
+			if row.Schedule != "once" || row.LastScheduleAt == nil {
+				updates["schedule_since"], updates["last_schedule_at"] = now, nil
+			}
+		}
+		return tx.Model(&row).Updates(updates).Error
+	})
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		Fail(c, 404, "流水线不存在")
+		return
+	}
+	if errors.Is(err, errWorkflowRunning) {
+		Fail(c, 409, "流水线正在运行，请等待本轮结束后再修改或启停")
+		return
+	}
+	if configurationError != nil {
+		Fail(c, 400, configurationError.Error())
+		return
+	}
+	if errors.Is(err, errWorkflowPastOnce) {
+		Fail(c, 400, err.Error())
+		return
+	}
+	if err != nil {
+		Fail(c, 500, "流水线状态保存失败")
+		return
+	}
+	OK(c, newWorkflowView(row))
 }
 
 func (s *Server) DeleteWorkflow(c *gin.Context) {
 	u := CurrentUser(c)
-	res := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).Delete(&models.Workflow{})
-	if res.RowsAffected == 0 {
-		Fail(c, 404, "流水线不存在")
+	err := s.DB.Transaction(func(tx *gorm.DB) error {
+		row, err := lockWorkflow(tx, u.ID, IDParam(c, "id"))
+		if err != nil {
+			return err
+		}
+		running, err := workflowActive(tx, row.ID)
+		if err != nil {
+			return err
+		}
+		if running {
+			return errWorkflowRunning
+		}
+		if err := tx.Where("workflow_id = ? AND owner_user_id = ?", row.ID, u.ID).Delete(&models.WorkflowRun{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&row).Error
+	})
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			Fail(c, 404, "流水线不存在")
+		} else if errors.Is(err, errWorkflowRunning) {
+			Fail(c, 409, "流水线正在运行，请等待本轮结束后再删除")
+		} else {
+			Fail(c, 500, "删除流水线失败")
+		}
 		return
 	}
 	OK(c, gin.H{"deleted": true})
@@ -151,25 +368,57 @@ func (s *Server) DeleteWorkflow(c *gin.Context) {
 
 func (s *Server) RunWorkflow(c *gin.Context) {
 	u := CurrentUser(c)
-	var row models.Workflow
-	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&row).Error; err != nil {
-		Fail(c, 404, "流水线不存在")
-		return
-	}
-	if !row.Enabled {
-		Fail(c, 400, "请先启用该流水线")
-		return
-	}
-	job, user, err := s.enqueueWorkflow(u.ID, row, "manual")
+	run, err := s.enqueueWorkflowRun(u.ID, IDParam(c, "id"), "manual", time.Now())
 	if err != nil {
-		if errors.Is(err, errInsufficientCredits) {
-			Fail(c, 400, "可用积分不足")
-		} else {
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			Fail(c, 404, "流水线不存在")
+		case errors.Is(err, errWorkflowPaused):
+			Fail(c, 400, "请先启用该流水线")
+		case errors.Is(err, errWorkflowRunning):
+			Fail(c, 409, "流水线正在运行，请等待本轮结束")
+		default:
 			Fail(c, 400, err.Error())
 		}
 		return
 	}
-	OK(c, gin.H{"job": job, "user": user})
+	OK(c, run)
+}
+
+func (s *Server) ListWorkflowRuns(c *gin.Context) {
+	u := CurrentUser(c)
+	var workflow models.Workflow
+	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&workflow).Error; err != nil {
+		Fail(c, 404, "流水线不存在")
+		return
+	}
+	runs := []models.WorkflowRun{}
+	if err := s.DB.Where("workflow_id = ? AND owner_user_id = ?", workflow.ID, u.ID).Order("id desc").Limit(20).Find(&runs).Error; err != nil {
+		Fail(c, 500, "运行记录加载失败")
+		return
+	}
+	assetsByRun := map[uint][]models.Asset{}
+	runByJob := map[uint]uint{}
+	jobIDs := make([]uint, 0, len(runs))
+	for _, run := range runs {
+		if run.StudioJobID > 0 {
+			runByJob[run.StudioJobID] = run.ID
+			jobIDs = append(jobIDs, run.StudioJobID)
+		}
+	}
+	if len(runByJob) > 0 {
+		var assets []models.Asset
+		if err := s.DB.Where("owner_user_id = ? AND job_id IN ?", u.ID, jobIDs).Order("id desc").Find(&assets).Error; err != nil {
+			Fail(c, 500, "流水线产物加载失败")
+			return
+		}
+		s.resolveAssetURLs(assets)
+		for _, asset := range assets {
+			runID := runByJob[asset.JobID]
+			assetsByRun[runID] = append(assetsByRun[runID], asset)
+		}
+	}
+	OK(c, gin.H{"runs": runs, "assets": assetsByRun})
 }
 
 func (s *Server) ListCloneDrafts(c *gin.Context) {
@@ -471,7 +720,7 @@ func (s *Server) AnalyzeClone(c *gin.Context) {
 			req.Summary = firstNonEmptyText(req.Summary, item.Description)
 		}
 	}
-	model, custom, err := s.resolveStudioModel(u.ID, "platform", "", "article")
+	model, custom, _, err := s.resolveStudioModel(u.ID, "platform", "", "article")
 	if err != nil {
 		Fail(c, 400, err.Error())
 		return
@@ -632,21 +881,10 @@ func (s *Server) RenderClone(c *gin.Context) {
 	if mode == "video" {
 		tool = "video"
 	}
-	model, custom, err := s.resolveStudioModel(u.ID, req.ModelSource, req.ModelID, tool)
+	model, custom, protocol, err := s.resolveStudioModel(u.ID, req.ModelSource, req.ModelID, tool)
 	if err != nil {
 		Fail(c, 400, err.Error())
 		return
-	}
-	var protocol string
-	if model != nil {
-		var provider models.ProviderConfig
-		if err := s.DB.Select("provider").First(&provider, model.ProviderID).Error; err != nil {
-			Fail(c, 400, "生成模型供应商不可用")
-			return
-		}
-		protocol = provider.Provider
-	} else if custom != nil {
-		protocol = custom.Provider
 	}
 	resolvedModelID := req.ModelID
 	if model != nil {
@@ -668,6 +906,17 @@ func (s *Server) RenderClone(c *gin.Context) {
 			"job": submitted, "duplicate": true,
 			"message": fmt.Sprintf("复刻任务 #%d 已提交，无需重复提交，可在复刻记录查看结果", submitted.ID),
 		})
+		return
+	}
+	var workflowAnalyses int64
+	if err := s.DB.Model(&models.WorkflowRun{}).
+		Where("owner_user_id = ? AND analysis_job_id = ?", u.ID, numberAsInt(req.Params["analysisJobId"])).
+		Count(&workflowAnalyses).Error; err != nil {
+		Fail(c, 500, "核对复刻流水线失败，请稍后重试")
+		return
+	}
+	if workflowAnalyses > 0 {
+		Fail(c, 409, "此解析由自动化流水线提交，请在流水线运行记录中查看")
 		return
 	}
 	unit := int64(0)

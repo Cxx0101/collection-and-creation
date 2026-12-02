@@ -3,12 +3,17 @@ package httpapi
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"sparkstudio/backend/internal/auth"
 	"sparkstudio/backend/internal/models"
@@ -42,42 +47,58 @@ func (s *Server) Register(c *gin.Context) {
 		Fail(c, 400, "密码至少 8 位")
 		return
 	}
+	if len(req.Password) > 72 {
+		Fail(c, 400, "密码不能超过 72 字节")
+		return
+	}
+	nickname := strings.TrimSpace(req.Nickname)
+	if utf8.RuneCountInString(nickname) > 64 {
+		Fail(c, 400, "昵称最多 64 个字符")
+		return
+	}
+	var exists int64
+	if err := s.DB.Model(&models.User{}).Where("phone = ?", req.Phone).Count(&exists).Error; err != nil {
+		Fail(c, 503, "注册服务暂不可用，请稍后重试")
+		return
+	}
+	if exists > 0 {
+		Fail(c, 409, "该手机号已注册，请直接登录")
+		return
+	}
 	if s.SettingBool("registration.smsRequired", false) {
 		if !s.consumeCode(req.Phone, "register", req.Code) {
 			Fail(c, 400, "短信验证码错误或已过期")
 			return
 		}
 	}
-	var exists int64
-	s.DB.Model(&models.User{}).Where("phone = ?", req.Phone).Count(&exists)
-	if exists > 0 {
-		Fail(c, 409, "该手机号已注册，请直接登录")
-		return
-	}
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
 		Fail(c, 500, "密码加密失败")
 		return
 	}
-	nickname := strings.TrimSpace(req.Nickname)
 	if nickname == "" {
 		nickname = "创作者" + req.Phone[len(req.Phone)-4:]
 	}
-	gift := s.SettingInt("registration.giftCredits", 0)
+	gift := max(0, s.SettingInt("registration.giftCredits", 0))
 	u := models.User{Phone: req.Phone, PasswordHash: hash, Nickname: nickname, Role: "user", Status: "active", TokenVersion: 1, Credits: gift, LastLoginAt: ptrTime(time.Now())}
-	if err := s.DB.Create(&u).Error; err != nil {
+	if err := s.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&u).Error; err != nil {
+			return err
+		}
+		if gift > 0 {
+			return tx.Create(&models.CreditTransaction{UserID: u.ID, Kind: "register_bonus", BizType: "register", BizID: fmt.Sprint(u.ID), DeltaAvailable: gift, BalanceAfter: gift, Note: "新用户注册赠送积分"}).Error
+		}
+		return nil
+	}); err != nil {
 		Fail(c, 500, "注册失败，请稍后重试")
 		return
-	}
-	if gift > 0 {
-		s.DB.Create(&models.CreditTransaction{UserID: u.ID, Kind: "register_bonus", BizType: "register", BizID: fmt.Sprint(u.ID), DeltaAvailable: gift, BalanceAfter: gift, Note: "新用户注册赠送积分"})
 	}
 	token, err := auth.IssueToken(u.ID, u.Role, u.TokenVersion)
 	if err != nil {
 		Fail(c, 500, "登录凭证生成失败")
 		return
 	}
-	OK(c, gin.H{"token": token, "user": u})
+	OK(c, gin.H{"token": token, "user": accountUser(u)})
 }
 
 type loginReq struct {
@@ -92,7 +113,14 @@ func (s *Server) Login(c *gin.Context) {
 		return
 	}
 	var u models.User
-	if err := s.DB.Where("phone = ?", strings.TrimSpace(req.Phone)).First(&u).Error; err != nil {
+	if err := s.DB.Where("phone = ?", strings.TrimSpace(req.Phone)).First(&u).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+		Fail(c, 401, "手机号或密码错误")
+		return
+	} else if err != nil {
+		Fail(c, 503, "登录服务暂不可用，请稍后重试")
+		return
+	}
+	if !auth.CheckPassword(u.PasswordHash, req.Password) {
 		Fail(c, 401, "手机号或密码错误")
 		return
 	}
@@ -100,19 +128,15 @@ func (s *Server) Login(c *gin.Context) {
 		Fail(c, 403, "账号已被禁用，请联系管理员")
 		return
 	}
-	if !auth.CheckPassword(u.PasswordHash, req.Password) {
-		Fail(c, 401, "手机号或密码错误")
-		return
-	}
 	now := time.Now()
 	u.LastLoginAt = &now
-	s.DB.Save(&u)
+	s.DB.Model(&u).Update("last_login_at", now)
 	token, err := auth.IssueToken(u.ID, u.Role, u.TokenVersion)
 	if err != nil {
 		Fail(c, 500, "登录失败")
 		return
 	}
-	OK(c, gin.H{"token": token, "user": u})
+	OK(c, gin.H{"token": token, "user": accountUser(u)})
 }
 
 type sendCodeReq struct {
@@ -129,10 +153,26 @@ func (s *Server) SendCode(c *gin.Context) {
 	if req.Scene == "" {
 		req.Scene = "register"
 	}
+	if req.Scene != "register" {
+		Fail(c, 400, "不支持该验证码用途")
+		return
+	}
+	if !s.SettingBool("registration.enabled", true) {
+		Fail(c, 403, "当前未开放注册")
+		return
+	}
+	smsRequired := s.SettingBool("registration.smsRequired", false)
+	if !smsRequired && !appIsDev() {
+		OK(c, gin.H{"sent": false, "note": "短信验证码当前关闭，无需填写"})
+		return
+	}
 	var recent models.SmsCode
 	if err := s.DB.Where("phone = ? AND scene = ? AND created_at > ?", req.Phone, req.Scene, time.Now().Add(-60*time.Second)).
 		Order("id desc").First(&recent).Error; err == nil {
 		Fail(c, 429, "验证码发送过于频繁，请 60 秒后重试")
+		return
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		Fail(c, 503, "无法发送验证码，请稍后重试")
 		return
 	}
 	code, err := newSmsCode()
@@ -146,7 +186,6 @@ func (s *Server) SendCode(c *gin.Context) {
 		Fail(c, 500, "验证码保存失败")
 		return
 	}
-	smsRequired := s.SettingBool("registration.smsRequired", false)
 	if smsRequired {
 		sendCtx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
 		defer cancel()
@@ -160,7 +199,7 @@ func (s *Server) SendCode(c *gin.Context) {
 	if !smsRequired {
 		resp["note"] = "短信验证码当前关闭，无需填写"
 	}
-	if env("APP_ENV", "development") != "production" {
+	if appIsDev() {
 		resp["devCode"] = code
 	}
 	OK(c, resp)
@@ -168,26 +207,38 @@ func (s *Server) SendCode(c *gin.Context) {
 
 func (s *Server) consumeCode(phone, scene, code string) bool {
 	code = strings.TrimSpace(code)
-	if code == "" {
+	if len(code) != 6 {
 		return false
 	}
 	sum := sha256.Sum256([]byte(code))
 	hash := fmt.Sprintf("%x", sum)
-	var rec models.SmsCode
-	if err := s.DB.Where("phone = ? AND scene = ? AND used_at IS NULL AND expires_at > ?", phone, scene, time.Now()).Order("id desc").First(&rec).Error; err != nil {
-		return false
-	}
-	if rec.CodeHash != hash {
-		return false
-	}
-	now := time.Now()
-	res := s.DB.Model(&models.SmsCode{}).Where("id = ? AND used_at IS NULL", rec.ID).Update("used_at", &now)
-	return res.Error == nil && res.RowsAffected == 1
+	valid := false
+	err := s.DB.Transaction(func(tx *gorm.DB) error {
+		var rec models.SmsCode
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("phone = ? AND scene = ?", phone, scene).Order("id desc").First(&rec).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		if rec.UsedAt != nil || !now.Before(rec.ExpiresAt) || rec.FailedAttempts >= 5 {
+			return nil
+		}
+		if subtle.ConstantTimeCompare([]byte(rec.CodeHash), []byte(hash)) != 1 {
+			return tx.Model(&rec).Update("failed_attempts", rec.FailedAttempts+1).Error
+		}
+		valid = true
+		return tx.Model(&rec).Update("used_at", now).Error
+	})
+	return err == nil && valid
 }
 
 func (s *Server) Me(c *gin.Context) {
 	u := CurrentUser(c)
-	OK(c, u)
+	OK(c, accountUser(*u))
 }
 
 type updateMeReq struct {
@@ -196,14 +247,18 @@ type updateMeReq struct {
 
 func (s *Server) UpdateMe(c *gin.Context) {
 	var req updateMeReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Nickname) == "" {
-		Fail(c, 400, "昵称不能为空")
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Nickname) == "" ||
+		utf8.RuneCountInString(strings.TrimSpace(req.Nickname)) > 64 {
+		Fail(c, 400, "昵称长度应为 1–64 个字符")
 		return
 	}
 	u := CurrentUser(c)
 	u.Nickname = strings.TrimSpace(req.Nickname)
-	s.DB.Model(u).Update("nickname", u.Nickname)
-	OK(c, u)
+	if err := s.DB.Model(u).Update("nickname", u.Nickname).Error; err != nil {
+		Fail(c, 500, "昵称保存失败")
+		return
+	}
+	OK(c, accountUser(*u))
 }
 
 type changePwdReq struct {
@@ -226,11 +281,26 @@ func (s *Server) ChangePassword(c *gin.Context) {
 		Fail(c, 400, "新密码至少 8 位")
 		return
 	}
-	hash, _ := auth.HashPassword(req.NewPassword)
-	u.PasswordHash = hash
-	u.TokenVersion++
-	s.DB.Save(u)
-	token, _ := auth.IssueToken(u.ID, u.Role, u.TokenVersion)
+	hash, err := auth.HashPassword(req.NewPassword)
+	if err != nil {
+		Fail(c, 400, "新密码无法保存，请检查长度")
+		return
+	}
+	result := s.DB.Model(u).Where("id = ? AND token_version = ?", u.ID, u.TokenVersion).
+		Updates(map[string]interface{}{"password_hash": hash, "token_version": gorm.Expr("token_version + 1")})
+	if result.Error != nil {
+		Fail(c, 500, "密码保存失败")
+		return
+	}
+	if result.RowsAffected != 1 {
+		Fail(c, 409, "登录状态已变化，请重新登录")
+		return
+	}
+	token, err := auth.IssueToken(u.ID, u.Role, u.TokenVersion+1)
+	if err != nil {
+		Fail(c, 500, "密码已修改，请重新登录")
+		return
+	}
 	OK(c, gin.H{"token": token})
 }
 
@@ -243,7 +313,7 @@ func (s *Server) MeSummary(c *gin.Context) {
 	s.DB.Model(&models.StudioJob{}).
 		Where("owner_user_id = ? AND status IN ?", u.ID, []string{"queued", "running", "waiting_for_user"}).
 		Count(&unread)
-	OK(c, gin.H{"user": u, "assets": assets, "products": products, "jobs": jobs, "activeTasks": unread})
+	OK(c, gin.H{"user": accountUser(*u), "assets": assets, "products": products, "jobs": jobs, "activeTasks": unread})
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }

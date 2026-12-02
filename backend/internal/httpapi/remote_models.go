@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"sparkstudio/backend/internal/egress"
 	"sparkstudio/backend/internal/models"
 )
 
@@ -65,7 +66,7 @@ func fetchRemoteModels(ctx context.Context, provider models.ProviderConfig, apiK
 	if err != nil {
 		return nil, &remoteModelsError{status: http.StatusBadRequest, message: err.Error()}
 	}
-	client := &http.Client{Timeout: remoteModelsTimeout}
+	client := egress.Client(remoteModelsTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, &remoteModelsError{status: http.StatusBadGateway, message: "拉取模型列表连接失败：" + remoteModelsNetworkError(err)}

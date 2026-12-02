@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"sparkstudio/backend/internal/egress"
 	"sparkstudio/backend/internal/models"
 )
 
@@ -180,7 +181,7 @@ func (s *Server) fyepayRequest(ctx context.Context, service string, payload map[
 	req.Header.Set("Content-Type", "application/json;charset=UTF-8")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "SparkStudio/1.0")
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := egress.Client(20 * time.Second).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("连接合众纵横支付网关失败：%w", err)
 	}
@@ -330,7 +331,7 @@ func (s *Server) FyepayNotify(c *gin.Context) {
 		c.String(http.StatusBadRequest, "fail")
 		return
 	}
-	tradeNo := firstNonEmptyText(payload["transactionId"], payload["orderNo"], orderNo)
+	tradeNo := firstNonEmptyText(payload["transactionId"], payload["orderNo"])
 	if _, err := s.settlePaidOrder(orderNo, channel, tradeNo, amountCents, "fyepay_notify"); err != nil {
 		log.Printf("fyepay notify credit failed: %v", err)
 		c.String(http.StatusBadRequest, "fail")
@@ -369,7 +370,7 @@ func (s *Server) queryFyepayOrder(ctx context.Context, orderNo string) (fyepayOr
 }
 
 func (s *Server) reconcilePendingFyepayOrder(ctx context.Context, order *models.PaymentOrder) (models.PaymentOrder, error) {
-	if order == nil || order.Status != "pending" || order.Gateway != "fyepay" || s.mockPaymentsEnabled() || !s.fyepayReady() {
+	if order == nil || (order.Status != "pending" && order.Status != "failed") || order.Gateway != "fyepay" || s.mockPaymentsEnabled() || !s.fyepayReady() {
 		if order == nil {
 			return models.PaymentOrder{}, errors.New("订单为空")
 		}
@@ -392,7 +393,7 @@ func (s *Server) reconcilePendingFyepayOrder(ctx context.Context, order *models.
 	if err != nil {
 		return *order, err
 	}
-	tradeNo := firstNonEmptyText(status.TransactionID, status.OrderNo, order.OrderNo)
+	tradeNo := firstNonEmptyText(status.TransactionID, status.OrderNo)
 	paid, err := s.settlePaidOrder(order.OrderNo, channel, tradeNo, amountCents, "fyepay_query")
 	if err != nil {
 		return *order, err

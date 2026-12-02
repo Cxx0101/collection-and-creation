@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { api, del, getToken, post, put } from '../api'
+import { api, ApiError, del, getToken, post, put } from '../api'
 import { useApp } from '../AppContext'
 import { Artwork } from '../Artwork'
 import { ConfirmModal, EmptyState, Modal } from '../components'
+import { STUDIO_TOOLS } from '../data'
 import { EyeIcon, UploadIcon } from '../icons'
-import { Select } from '../Select'
-import type { Asset, Product, ProductImage, Workflow } from '../types'
+import type { Asset, Product, ProductImage, StudioJob, StudioRouteState } from '../types'
+import WorkflowPanel from './WorkflowPanel'
 
 type LibraryTab = 'assets' | 'products' | 'workflows'
 type AssetFilter = 'all' | 'image' | 'video' | 'markdown'
+
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 const KIND_LABELS: Record<string, string> = {
   all: '全部类型',
@@ -17,13 +20,6 @@ const KIND_LABELS: Record<string, string> = {
   video: '视频',
   markdown: 'Markdown',
 }
-
-const SCHEDULE_OPTIONS = [
-  { value: 'manual', label: '仅手动运行' },
-  { value: 'daily', label: '每天 09:00' },
-  { value: 'weekly', label: '每周一 09:00' },
-  { value: 'hourly', label: '每 6 小时' },
-]
 
 function ymd(value: string) {
   if (!value) return '—'
@@ -49,6 +45,24 @@ function formatFileSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+function LibrarySkeleton({ cards = 10 }: { cards?: number }) {
+  return (
+    <div className="grid-5 library-skeleton" aria-busy="true" aria-label="正在加载资产数据">
+      {Array.from({ length: cards }).map((_, index) => (
+        <article key={index} className="aligned-card media-list-card" aria-hidden="true">
+          <span className="skeleton-thumb" />
+          <span className="skeleton-line skeleton-line-lg" />
+          <span className="skeleton-line skeleton-line-sm" />
+          <div className="skeleton-actions">
+            <span />
+            <span />
+          </div>
+        </article>
+      ))}
+    </div>
+  )
+}
+
 function productToRequest(product: Product) {
   return {
     name: product.name,
@@ -59,14 +73,15 @@ function productToRequest(product: Product) {
 }
 
 export default function LibraryPage() {
-  const { toast, refreshUser } = useApp()
+  const { toast } = useApp()
   const location = useLocation()
   const navigate = useNavigate()
-  const initialTab = ((location.state as { tab?: LibraryTab } | null)?.tab || 'assets') as LibraryTab
-  const [tab, setTab] = useState<LibraryTab>(initialTab)
+  const requestedTab = new URLSearchParams(location.search).get('tab') === 'workflows'
+    ? 'workflows'
+    : (location.state as { tab?: LibraryTab } | null)?.tab
+  const tab = requestedTab ?? 'assets'
   const [assets, setAssets] = useState<Asset[]>([])
   const [products, setProducts] = useState<Product[]>([])
-  const [workflows, setWorkflows] = useState<Workflow[]>([])
   const [filter, setFilter] = useState<AssetFilter>('all')
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<number[]>([])
@@ -75,6 +90,10 @@ export default function LibraryPage() {
   const [uploadName, setUploadName] = useState('')
   const [uploadFile, setUploadFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
+  const [reusingAssetId, setReusingAssetId] = useState<number | null>(null)
+  const reuseRequest = useRef<AbortController | null>(null)
+  const [assetsLoading, setAssetsLoading] = useState(true)
+  const [staticLoading, setStaticLoading] = useState(true)
 
   const [productOpen, setProductOpen] = useState(false)
   const [productEdit, setProductEdit] = useState<Product | null>(null)
@@ -83,48 +102,58 @@ export default function LibraryPage() {
   const [productImageUrl, setProductImageUrl] = useState('')
   const productUploadRef = useRef<HTMLInputElement>(null)
 
-  const [workflowOpen, setWorkflowOpen] = useState(false)
-  const [workflowEdit, setWorkflowEdit] = useState<Workflow | null>(null)
-  const [workflowForm, setWorkflowForm] = useState({
-    name: '',
-    schedule: 'manual',
-    enabled: true,
-    estimatedCredits: 0,
-    nodes: '["trigger","collect","generate","archive"]',
-  })
+  const [confirmDelete, setConfirmDelete] = useState<{ type: 'asset' | 'batch' | 'product'; id?: number; label: string } | null>(null)
 
-  const [confirmDelete, setConfirmDelete] = useState<{ type: 'asset' | 'batch' | 'product' | 'workflow'; id?: number; label: string } | null>(null)
+  const loadStatic = useCallback(async () => {
+    setStaticLoading(true)
+    try {
+      setProducts((await api<Product[]>('/products')) ?? [])
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '资产数据加载失败', 'error')
+    } finally {
+      setStaticLoading(false)
+    }
+  }, [toast])
 
-  const loadAssets = useCallback(async () => {
+  useEffect(() => {
+    void loadStatic()
+  }, [loadStatic])
+
+  useEffect(() => () => reuseRequest.current?.abort(), [])
+
+  useEffect(() => {
+    const controller = new AbortController()
     const query = new URLSearchParams()
     if (filter !== 'all') query.set('kind', filter)
     if (search.trim()) query.set('q', search.trim())
-    const data = await api<Asset[]>(`/assets?${query.toString()}`)
-    setAssets(data)
-    setSelected((current) => current.filter((id) => data.some((asset) => asset.id === id)))
-  }, [filter, search])
-
-  const loadAll = useCallback(async () => {
-    try {
-      const [productList, workflowList] = await Promise.all([api<Product[]>('/products'), api<Workflow[]>('/workflows')])
-      setProducts(productList)
-      setWorkflows(workflowList)
-      await loadAssets()
-    } catch (error) {
-      toast(error instanceof Error ? error.message : '资产数据加载失败', 'error')
+    setAssetsLoading(true)
+    const timer = window.setTimeout(() => {
+      void api<Asset[]>(`/assets?${query.toString()}`, { signal: controller.signal })
+        .then((data) => {
+          if (controller.signal.aborted) return
+          setAssets(data)
+          const visibleIds = new Set(data.map((asset) => asset.id))
+          setSelected((current) => current.filter((id) => visibleIds.has(id)))
+        })
+        .catch((error) => {
+          if (controller.signal.aborted) return
+          toast(error instanceof Error ? error.message : '资产筛选失败', 'error')
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setAssetsLoading(false)
+        })
+    }, search.trim() ? 280 : 0)
+    return () => {
+      controller.abort()
+      window.clearTimeout(timer)
     }
-  }, [loadAssets, toast])
-
-  useEffect(() => {
-    void loadAll()
-  }, [loadAll])
-
-  useEffect(() => {
-    void loadAssets().catch((error) => toast(error instanceof Error ? error.message : '资产筛选失败', 'error'))
-  }, [loadAssets, toast])
+  }, [filter, search, toast])
 
   const uploadAsset = async () => {
     if (!uploadFile) return toast('请选择需要上传的文件', 'error')
+    if (uploadFile.type.startsWith('image/') && uploadFile.size > MAX_IMAGE_BYTES) {
+      return toast('图片大小不能超过 20MB', 'error')
+    }
     setBusy(true)
     try {
       const form = new FormData()
@@ -144,6 +173,10 @@ export default function LibraryPage() {
   }
 
   const chooseUploadFile = (file: File | null) => {
+    if (file && file.type.startsWith('image/') && file.size > MAX_IMAGE_BYTES) {
+      toast('图片大小不能超过 20MB', 'error')
+      return
+    }
     setUploadFile(file)
     if (file && (!uploadName.trim() || uploadName === uploadFile?.name)) {
       setUploadName(file.name)
@@ -191,7 +224,7 @@ export default function LibraryPage() {
       anchor.href = url
       anchor.download = `sparkstudio-assets-${Date.now()}.zip`
       anchor.click()
-      URL.revokeObjectURL(url)
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
       toast('ZIP 已开始下载', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : 'ZIP 下载失败', 'error')
@@ -220,10 +253,17 @@ export default function LibraryPage() {
 
   const uploadProductImages = async (files: FileList | null) => {
     if (!files?.length) return
+    const picked = Array.from(files)
+    const oversized = picked.find((file) => file.size > MAX_IMAGE_BYTES)
+    if (oversized) {
+      toast(`「${oversized.name}」超过 20MB，请压缩后再上传`, 'error')
+      if (productUploadRef.current) productUploadRef.current.value = ''
+      return
+    }
     setBusy(true)
     try {
       const uploaded: ProductImage[] = []
-      for (const file of Array.from(files)) {
+      for (const file of picked) {
         const form = new FormData()
         form.append('file', file)
         const row = await api<Asset>('/assets/upload', { method: 'POST', body: form })
@@ -281,92 +321,70 @@ export default function LibraryPage() {
     }
   }
 
-  const openWorkflow = (workflow?: Workflow) => {
-    setWorkflowEdit(workflow || null)
-    setWorkflowForm({
-      name: workflow?.name || '',
-      schedule: workflow?.schedule || 'manual',
-      enabled: workflow?.enabled ?? true,
-      estimatedCredits: workflow?.estimatedCredits || 0,
-      nodes: workflow?.nodes || '["trigger","collect","generate","archive"]',
-    })
-    setWorkflowOpen(true)
-  }
-
-  const saveWorkflow = async () => {
-    if (!workflowForm.name.trim()) return toast('流水线名称不能为空', 'error')
-    let nodes: unknown
-    try {
-      nodes = JSON.parse(workflowForm.nodes || '[]')
-    } catch {
-      return toast('DAG 节点必须是合法的 JSON 数组', 'error')
+  const reuseAsset = async (asset: Asset) => {
+    if (reuseRequest.current) return
+    const fallbackTool = asset.kind === 'video' ? 'video' : asset.kind === 'markdown' ? 'article' : 'image'
+    const fallbackReferences = asset.url && (asset.kind === 'image' || asset.kind === 'video') ? [asset] : []
+    const fallbackPrompt = {
+      video: `参考资产「${asset.name}」的节奏与主体，重新生成一条短视频。`,
+      article: `参考资产「${asset.name}」的内容结构，重新创作一篇公众号长文。`,
+      image: `参考资产「${asset.name}」的商品主体、构图与风格，再次创作一张商业图片。`,
+    }[fallbackTool]
+    const routeState: StudioRouteState = { tool: fallbackTool, references: fallbackReferences, prompt: fallbackPrompt }
+    if (!asset.jobId) {
+      navigate('/studio', { state: routeState })
+      return
     }
-    setBusy(true)
+
+    const controller = new AbortController()
+    reuseRequest.current = controller
+    setReusingAssetId(asset.id)
     try {
-      const body = { ...workflowForm, name: workflowForm.name.trim(), nodes }
-      const row = workflowEdit ? await put<Workflow>(`/workflows/${workflowEdit.id}`, body) : await post<Workflow>('/workflows', body)
-      setWorkflows((current) => (workflowEdit ? current.map((item) => (item.id === row.id ? row : item)) : [row, ...current]))
-      setWorkflowOpen(false)
-      toast(workflowEdit ? '流水线已更新' : '流水线已创建', 'success')
+      const { job, params, references } = await api<{
+        job: StudioJob
+        params: { videoMode?: string; references?: { id?: string | number; assetId?: string | number }[] } | null
+        references?: (Asset | null)[]
+      }>(`/studio/jobs/${asset.jobId}?includeReferences=1`, { signal: controller.signal })
+      if (controller.signal.aborted) return
+      const originalTool = job.tool === 'similar' ? 'image_variation' : job.tool
+      if (originalTool === 'article' || STUDIO_TOOLS.some((tool) => tool.id === originalTool)) {
+        routeState.tool = originalTool
+      }
+      routeState.prompt = job.prompt
+      if (job.modelSource === 'platform' && job.modelId) routeState.modelValue = `platform:${job.modelId}`
+      if (job.modelSource === 'custom' && job.userProviderId && job.modelId) {
+        routeState.modelValue = `custom:${job.userProviderId}:${job.modelId}`
+      }
+      if (originalTool === 'video' && params?.videoMode === 'first_last_frame') {
+        routeState.videoMode = 'first_last_frame'
+      }
+      let originalReferences = references ?? []
+      if (!references && params?.references?.length) {
+        const availableAssets = await api<Asset[]>('/assets', { signal: controller.signal })
+        if (controller.signal.aborted) return
+        const byId = new Map(availableAssets.filter((item) => item.url).map((item) => [String(item.id), item]))
+        originalReferences = params.references.map((reference) => byId.get(String(reference?.id ?? reference?.assetId)) ?? null)
+      }
+      const firstMissing = originalReferences.indexOf(null)
+      if (firstMissing !== -1) {
+        toast('部分原参考素材已不可用，请在创作页重新选择。')
+      }
+      if (originalReferences.length || !['image', 'video'].includes(routeState.tool || '')) {
+        routeState.references = originalReferences
+          .slice(0, firstMissing === -1 ? originalReferences.length : firstMissing)
+          .filter((reference): reference is Asset => reference !== null)
+      }
     } catch (error) {
-      toast(error instanceof Error ? error.message : '流水线保存失败', 'error')
+      if (controller.signal.aborted) return
+      if (!(error instanceof ApiError && error.status === 404)) {
+        toast(error instanceof Error ? error.message : '读取原创作任务失败，请重试', 'error')
+        return
+      }
     } finally {
-      setBusy(false)
+      reuseRequest.current = null
+      if (!controller.signal.aborted) setReusingAssetId(null)
     }
-  }
-
-  const toggleWorkflow = async (workflow: Workflow) => {
-    try {
-      const row = await put<Workflow>(`/workflows/${workflow.id}`, { ...workflow, enabled: !workflow.enabled, nodes: workflow.nodes })
-      setWorkflows((current) => current.map((item) => (item.id === row.id ? row : item)))
-    } catch (error) {
-      toast(error instanceof Error ? error.message : '流水线状态切换失败', 'error')
-    }
-  }
-
-  const runWorkflow = async (workflow: Workflow) => {
-    setBusy(true)
-    try {
-      const data = await post<{ job: { id: number }; user: { credits: number } }>(`/workflows/${workflow.id}/run`)
-      await refreshUser()
-      setWorkflows((current) =>
-        current.map((item) =>
-          item.id === workflow.id ? { ...item, lastRun: `${new Date().toLocaleString()} · 已提交，等待生成` } : item,
-        ),
-      )
-      toast(`流水线已提交，任务 #${data.job.id} 完成后自动写入资产库`, 'success')
-    } catch (error) {
-      toast(error instanceof Error ? error.message : '流水线运行失败', 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const removeWorkflow = async (id: number) => {
-    try {
-      await del(`/workflows/${id}`)
-      setWorkflows((current) => current.filter((item) => item.id !== id))
-      setConfirmDelete(null)
-      toast('流水线已删除')
-    } catch (error) {
-      toast(error instanceof Error ? error.message : '删除失败', 'error')
-    }
-  }
-
-  const reuseAsset = (asset: Asset) => {
-    const tool = asset.kind === 'video' ? 'video' : asset.kind === 'markdown' ? 'article' : 'image'
-    navigate('/studio', {
-      state: {
-        tool,
-        asset,
-        prompt:
-          asset.kind === 'video'
-            ? `参考资产「${asset.name}」的节奏与主体，重新生成一条短视频。`
-            : asset.kind === 'markdown'
-              ? `参考资产「${asset.name}」的内容结构，重新创作一篇公众号长文。`
-              : `参考资产「${asset.name}」的商品主体、构图与风格，再次创作一张商业图片。`,
-      },
-    })
+    navigate('/studio', { state: routeState })
   }
 
   return (
@@ -382,7 +400,10 @@ export default function LibraryPage() {
             ['products', '我的商品库'],
             ['workflows', '自动化流水线'],
           ].map(([key, label]) => (
-            <button key={key} type="button" className={`tab-btn ${tab === key ? 'active' : ''}`} onClick={() => setTab(key as LibraryTab)}>
+            <button key={key} type="button" className={`tab-btn ${tab === key ? 'active' : ''}`} onClick={() => {
+              if (key === 'workflows') navigate('/library?tab=workflows', { replace: true })
+              else navigate('/library', { replace: true, state: { tab: key } })
+            }}>
               {label}
             </button>
           ))}
@@ -393,7 +414,7 @@ export default function LibraryPage() {
         <>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 16 }}>
             <div className="chip-row" style={{ flex: 1 }}>
-              {(['all', 'image', 'video', 'markdown'] as AssetFilter[]).map((kind) => (
+              {(['all', 'image', 'video'] as AssetFilter[]).map((kind) => (
                 <button key={kind} type="button" className={`chip ${filter === kind ? 'active' : ''}`} onClick={() => setFilter(kind)}>
                   {KIND_LABELS[kind] === '全部类型' ? '全部' : KIND_LABELS[kind]}
                 </button>
@@ -414,18 +435,20 @@ export default function LibraryPage() {
                 批量删除
               </button>
               <button type="button" className="btn btn-accent btn-sm" onClick={() => setUploadOpen(true)}>
-                + 上传素材至云存储
+                + 上传素材
               </button>
             </div>
           </div>
 
-          {assets.length ? (
+          {assetsLoading ? (
+            <LibrarySkeleton />
+          ) : assets.length ? (
             <div className="grid-5">
               {assets.map((asset) => {
                 const checked = selected.includes(asset.id)
                 const previewable = asset.kind === 'image' && Boolean(asset.url)
                 return (
-                  <article key={asset.id} className="aligned-card" style={{ borderColor: checked ? 'var(--accent)' : undefined, background: checked ? 'var(--accent-soft)' : undefined }}>
+                  <article key={asset.id} className="aligned-card media-list-card" style={{ borderColor: checked ? 'var(--accent)' : undefined, background: checked ? 'var(--accent-soft)' : undefined }}>
                     <div
                       className={`art-thumb${asset.kind === 'video' ? ' video-art-thumb' : ''}${previewable ? ' is-previewable' : ''}`}
                       role={previewable ? 'button' : undefined}
@@ -468,8 +491,8 @@ export default function LibraryPage() {
                       ) : null} */}
                     </div>
                     <div className="card-body-flex">
-                      <strong style={{ fontSize: 14, lineHeight: 1.45, wordBreak: 'break-all' }}>{asset.name}</strong>
-                      <div className="help-text">
+                      <h3 className="media-card-title" title={asset.name}>{asset.name}</h3>
+                      <div className="media-card-meta">
                         {asset.source} · {asset.size} · {relativeTime(asset.createdAt)}
                       </div>
                     </div>
@@ -477,8 +500,8 @@ export default function LibraryPage() {
                       <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setConfirmDelete({ type: 'asset', id: asset.id, label: asset.name })}>
                         删除
                       </button>
-                      <button type="button" className="btn btn-outline btn-sm" onClick={() => reuseAsset(asset)}>
-                        再次创作
+                      <button type="button" className="btn btn-outline btn-sm" disabled={reusingAssetId !== null} onClick={() => void reuseAsset(asset)}>
+                        {reusingAssetId === asset.id ? '正在带入…' : '再次创作'}
                       </button>
                     </div>
                   </article>
@@ -502,19 +525,21 @@ export default function LibraryPage() {
               + 新增商品
             </button>
           </div>
-          {products.length ? (
+          {staticLoading ? (
+            <LibrarySkeleton cards={5} />
+          ) : products.length ? (
             <div className="grid-5">
               {products.map((product) => (
-                <article key={product.id} className="aligned-card">
-                  <div className="art-thumb product-art-thumb" style={{ margin: 0 }}>
+                <article key={product.id} className="aligned-card media-list-card">
+                  <div className="art-thumb product-art-thumb">
                     <Artwork seed={product.seed} label={product.name} sublabel={product.description || '商品资料'} url={product.images[0]?.url} fit="contain" />
                   </div>
                   <div className="card-body-flex">
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                      <strong style={{ fontSize: 15 }}>{product.name}</strong>
+                    <div className="media-card-heading">
+                      <h3 className="media-card-title" title={product.name}>{product.name}</h3>
                       <span className="badge tabular">{product.images.length} 图</span>
                     </div>
-                    <p style={{ margin: 0, color: 'var(--muted)', fontSize: 12.5, lineHeight: 1.5 }}>{product.description || '暂无商品描述'}</p>
+                    <p className="media-card-meta">{product.description || '暂无商品描述'}</p>
                   </div>
                   <div className="card-footer-stick">
                     <button type="button" className="btn btn-outline btn-sm" onClick={() => openProduct(product)}>
@@ -533,74 +558,7 @@ export default function LibraryPage() {
         </>
       ) : null}
 
-      {tab === 'workflows' ? (
-        <>
-          <div className="page-head">
-            <div>
-              <h2 style={{ margin: 0, fontSize: 18 }}>自动化流水线</h2>
-              <p className="page-sub">用一句话描述计划，组合采集、生成与归档节点；任务运行前会按预估积分校验余额并留痕。</p>
-            </div>
-            <button type="button" className="btn btn-accent" onClick={() => openWorkflow()}>
-              + 新建流水线
-            </button>
-          </div>
-          {workflows.length ? (
-            <div className="grid-2">
-              {workflows.map((workflow) => {
-                let nodes: string[] = []
-                try {
-                  nodes = JSON.parse(workflow.nodes)
-                } catch {
-                  nodes = [workflow.nodes]
-                }
-                return (
-                  <article key={workflow.id} className="aligned-card">
-                    <div className="card-body-flex">
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                        <strong style={{ fontSize: 16 }}>{workflow.name}</strong>
-                        <button
-                          type="button"
-                          className={`toggle-pill ${workflow.enabled ? 'on' : ''}`}
-                          onClick={() => void toggleWorkflow(workflow)}
-                          aria-label={`切换 ${workflow.name} 启停`}
-                        />
-                      </div>
-                      <div className="chip-row">
-                        <span className="badge">{SCHEDULE_OPTIONS.find((item) => item.value === workflow.schedule)?.label || workflow.schedule}</span>
-                        <span className="badge tabular">预估 {workflow.estimatedCredits} 积分</span>
-                        <span className={`badge ${workflow.enabled ? 'badge-success' : ''}`}>{workflow.enabled ? '已启用' : '已暂停'}</span>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                        {nodes.map((node, index) => (
-                          <span key={`${node}-${index}`} className="badge">
-                            {index + 1}. {node}
-                          </span>
-                        ))}
-                      </div>
-                      <div className="help-text">上次运行：{workflow.lastRun || '尚未运行'}</div>
-                    </div>
-                    <div className="card-footer-stick">
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <button type="button" className="btn btn-outline btn-sm" onClick={() => openWorkflow(workflow)}>
-                          编辑
-                        </button>
-                        <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setConfirmDelete({ type: 'workflow', id: workflow.id, label: workflow.name })}>
-                          删除
-                        </button>
-                      </div>
-                      <button type="button" className="btn btn-accent btn-sm" onClick={() => void runWorkflow(workflow)} disabled={busy || !workflow.enabled}>
-                        立即试跑
-                      </button>
-                    </div>
-                  </article>
-                )
-              })}
-            </div>
-          ) : (
-            <EmptyState>暂无自动化计划。新建计划后可定时采集选品并批量生成素材。</EmptyState>
-          )}
-        </>
-      ) : null}
+      {tab === 'workflows' ? <WorkflowPanel onPreviewAsset={setAssetDetail} /> : null}
 
       <Modal
         open={uploadOpen}
@@ -644,7 +602,7 @@ export default function LibraryPage() {
               <small>
                 {uploadFile
                   ? `${formatFileSize(uploadFile.size)} · 点击可重新选择`
-                  : '图片 / 视频 / Markdown，单文件不超过 200MB'}
+                  : '图片 / 视频 / Markdown，图片 ≤ 20MB，视频 ≤ 200MB'}
               </small>
             </span>
             <span className="asset-upload-action">{uploadFile ? '重新选择' : '浏览文件'}</span>
@@ -673,6 +631,7 @@ export default function LibraryPage() {
       }>
         {assetDetail ? (
           <>
+            <h3 className="media-detail-title">{assetDetail.name}</h3>
             <div className="art-thumb asset-detail-stage" style={{ margin: 0 }}>
               <Artwork seed={assetDetail.seed} label={assetDetail.name} sublabel={`${assetDetail.source} · ${assetDetail.size}`} url={assetDetail.url} kind={assetDetail.kind} fit="contain" />
             </div>
@@ -773,55 +732,6 @@ export default function LibraryPage() {
         </div>
       </Modal>
 
-      <Modal
-        open={workflowOpen}
-        title={workflowEdit ? '编辑自动化流水线' : '新建自动化流水线'}
-        onClose={() => setWorkflowOpen(false)}
-        footer={
-          <>
-            <button type="button" className="btn btn-outline" onClick={() => setWorkflowOpen(false)}>
-              取消
-            </button>
-            <button type="button" className="btn btn-accent" onClick={() => void saveWorkflow()} disabled={busy}>
-              {busy ? '保存中…' : '保存流水线'}
-            </button>
-          </>
-        }
-      >
-        <div className="field">
-          <span className="field-label">流水线名称</span>
-          <input className="input" value={workflowForm.name} onChange={(event) => setWorkflowForm((current) => ({ ...current, name: event.target.value }))} placeholder="如：每日防晒衣采集 + 场景套图生成" />
-        </div>
-        <div className="grid-2">
-          <div className="field">
-            <span className="field-label">运行计划</span>
-            <Select className="select" value={workflowForm.schedule} onChange={(event) => setWorkflowForm((current) => ({ ...current, schedule: event.target.value }))}>
-              {SCHEDULE_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </Select>
-          </div>
-          <div className="field">
-            <span className="field-label">单次预估积分</span>
-            <input className="input tabular" type="number" min={0} value={workflowForm.estimatedCredits} onChange={(event) => setWorkflowForm((current) => ({ ...current, estimatedCredits: Number(event.target.value) }))} />
-          </div>
-        </div>
-        <div className="field">
-          <span className="field-label">DAG 节点（JSON 数组）</span>
-          <textarea className="textarea" value={workflowForm.nodes} onChange={(event) => setWorkflowForm((current) => ({ ...current, nodes: event.target.value }))} />
-          <span className="help-text">可用节点：trigger、collect、select-product、generate、archive。运行时会校验预估积分并生成异步任务。</span>
-        </div>
-        <div className="switch-row">
-          <div>
-            <strong>启用流水线</strong>
-            <div className="help-text">暂停后不参与定时调度，也不能手动试跑</div>
-          </div>
-          <button type="button" className={`toggle-pill ${workflowForm.enabled ? 'on' : ''}`} onClick={() => setWorkflowForm((current) => ({ ...current, enabled: !current.enabled }))} aria-label="切换流水线启用" />
-        </div>
-      </Modal>
-
       <ConfirmModal
         open={Boolean(confirmDelete)}
         title="确认删除"
@@ -838,7 +748,6 @@ export default function LibraryPage() {
           if (confirmDelete.type === 'asset' && confirmDelete.id) void deleteAsset(confirmDelete.id)
           if (confirmDelete.type === 'batch') void batchDelete()
           if (confirmDelete.type === 'product' && confirmDelete.id) void removeProduct(confirmDelete.id)
-          if (confirmDelete.type === 'workflow' && confirmDelete.id) void removeWorkflow(confirmDelete.id)
         }}
       />
     </section>
