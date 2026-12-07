@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { DEFAULT_SITE_NAME, useAdmin } from '../AppContext'
 import {
   CardIcon,
@@ -57,8 +57,10 @@ export default function AdminLayout() {
   const { user, branding, logout } = useAdmin()
   const brandLabel = `${branding?.name || DEFAULT_SITE_NAME} · 统一管理后台`
   const navigate = useNavigate()
+  const location = useLocation()
   const [menuOpen, setMenuOpen] = useState(false)
   const userMenuRef = useRef<HTMLDivElement>(null)
+  const mobileNavRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
     if (!menuOpen) return
@@ -68,6 +70,19 @@ export default function AdminLayout() {
     document.addEventListener('pointerdown', close)
     return () => document.removeEventListener('pointerdown', close)
   }, [menuOpen])
+
+  useEffect(() => {
+    const nav = mobileNavRef.current
+    const active = nav?.querySelector<HTMLElement>('[aria-current="page"]')
+    if (!nav || !active || nav.scrollWidth <= nav.clientWidth) return
+    const navRect = nav.getBoundingClientRect()
+    const activeRect = active.getBoundingClientRect()
+    const left = nav.scrollLeft + activeRect.left - navRect.left - (navRect.width - activeRect.width) / 2
+    nav.scrollTo({
+      left: Math.max(0, left),
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    })
+  }, [location.pathname])
 
   return (
     <div className="admin-shell">
@@ -138,12 +153,15 @@ export default function AdminLayout() {
         </div>
       </aside>
 
-      <nav className="mobile-admin-bar" aria-label="移动端后台导航">
+      <nav ref={mobileNavRef} className="mobile-admin-bar" aria-label="移动端后台导航">
         {MOBILE.map(([to, label]) => (
           <NavLink key={to} to={to} className={({ isActive }) => `btn btn-sm ${isActive ? 'btn-primary' : 'btn-outline'}`}>
             {label}
           </NavLink>
         ))}
+        <a className="btn btn-sm btn-outline" href="/" target="_blank" rel="noreferrer">
+          前台
+        </a>
       </nav>
 
       <main className="main-wrap">

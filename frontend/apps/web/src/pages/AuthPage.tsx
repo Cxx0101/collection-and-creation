@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { post } from '../api'
 import { useApp } from '../AppContext'
@@ -22,11 +22,36 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [codeHint, setCodeHint] = useState('')
+  const phoneRef = useRef<HTMLInputElement>(null)
+  const passwordRef = useRef<HTMLInputElement>(null)
+  const nicknameRef = useRef<HTMLInputElement>(null)
+  const codeRef = useRef<HTMLInputElement>(null)
+  const errorRef = useRef<HTMLDivElement>(null)
 
   const registration = config?.registration
   const smsRequired = Boolean(registration?.smsRequired)
   const giftCredits = registration?.giftCredits ?? 100
   const contactAdmin = registration?.contactAdmin || '忘记密码请联系管理员在后台重置。'
+
+  useEffect(() => {
+    setError('')
+    setCodeHint('')
+  }, [mode])
+
+  const focusErrorField = (message: string) => {
+    window.requestAnimationFrame(() => {
+      const target = /验证码/.test(message)
+        ? codeRef.current
+        : /手机号/.test(message)
+          ? phoneRef.current
+          : /密码/.test(message)
+            ? passwordRef.current
+            : /昵称/.test(message)
+              ? nicknameRef.current
+              : errorRef.current
+      target?.focus()
+    })
+  }
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -51,7 +76,9 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
         navigate(destination.path, { replace: true, state: destination.state })
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : '操作失败，请稍后重试')
+      const message = e instanceof Error ? e.message : '操作失败，请稍后重试'
+      setError(message)
+      focusErrorField(message)
     } finally {
       setLoading(false)
     }
@@ -64,7 +91,9 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
       setCodeHint(data.devCode ? `开发环境验证码：${data.devCode}` : data.note || '验证码已发送')
       toast('验证码已发送', 'success')
     } catch (e) {
-      setError(e instanceof Error ? e.message : '验证码发送失败')
+      const message = e instanceof Error ? e.message : '验证码发送失败'
+      setError(message)
+      focusErrorField(message)
     }
   }
 
@@ -92,14 +121,14 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
         <div className="auth-form-pane">
           <div className="auth-brand auth-brand-mobile"><BrandIdentity /></div>
           <div className="auth-form-top">
-            <div className="tabs-bar auth-mode-switch" aria-label="登录与注册切换">
-              <Link className={`tab-btn ${mode === 'login' ? 'active' : ''}`} to="/login" state={state}>
+            <nav className="tabs-bar auth-mode-switch" aria-label="登录与注册切换">
+              <Link className={`tab-btn ${mode === 'login' ? 'active' : ''}`} to="/login" state={state} aria-current={mode === 'login' ? 'page' : undefined}>
                 登录
               </Link>
-              <Link className={`tab-btn ${mode === 'register' ? 'active' : ''}`} to="/register" state={state}>
+              <Link className={`tab-btn ${mode === 'register' ? 'active' : ''}`} to="/register" state={state} aria-current={mode === 'register' ? 'page' : undefined}>
                 注册
               </Link>
-            </div>
+            </nav>
             <Link className="btn btn-outline btn-sm" to={browsePath}>浏览灵感</Link>
           </div>
 
@@ -108,19 +137,19 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
             <p>{mode === 'login' ? '使用手机号和密码进入工作台' : '注册后直接进入创作工作台'}</p>
           </div>
 
-          {error ? <div className="auth-error">{error}</div> : null}
+          {error ? <div ref={errorRef} className="auth-error" role="alert" tabIndex={-1}>{error}</div> : null}
 
           <form onSubmit={submit}>
             <div className={`auth-contact-row ${mode === 'register' ? 'is-register' : ''}`}>
               <label className="field">
                 <span className="field-label">手机号</span>
-                <input className="input tabular" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="11 位手机号" maxLength={11} autoComplete="tel" />
+                <input ref={phoneRef} className="input tabular" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="11 位手机号" maxLength={11} autoComplete="tel" />
               </label>
 
               {mode === 'register' ? (
                 <label className="field">
                   <span className="field-label">昵称（选填）</span>
-                  <input className="input" value={nickname} onChange={(event) => setNickname(event.target.value)} placeholder="选填昵称" autoComplete="nickname" />
+                  <input ref={nicknameRef} className="input" value={nickname} onChange={(event) => setNickname(event.target.value)} placeholder="选填昵称" autoComplete="nickname" />
                 </label>
               ) : null}
             </div>
@@ -128,6 +157,7 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
             <label className="field">
               <span className="field-label">密码</span>
               <input
+                ref={passwordRef}
                 className="input"
                 type="password"
                 value={password}
@@ -145,7 +175,7 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
                     获取验证码
                   </button>
                 </span>
-                <input className="input tabular" value={code} onChange={(event) => setCode(event.target.value)} placeholder="6 位验证码" maxLength={6} />
+                <input ref={codeRef} className="input tabular" value={code} onChange={(event) => setCode(event.target.value)} placeholder="6 位验证码" maxLength={6} />
                 {codeHint ? <span className="help-text" style={{ color: 'var(--success)' }}>{codeHint}</span> : null}
               </label>
             ) : null}

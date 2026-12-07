@@ -846,7 +846,9 @@ export default function StudioPage() {
   const [notice, setNotice] = useState<{ title: string; detail: string } | null>(null)
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const mentionMenuRef = useRef<HTMLDivElement | null>(null)
+  const toolsPanelRef = useRef<HTMLElement | null>(null)
   const [mentionMenu, setMentionMenu] = useState<MentionMenuState | null>(null)
+  const [keyboardOpen, setKeyboardOpen] = useState(false)
 
   const currentTool = STUDIO_TOOLS.find((item) => item.id === toolId) || STUDIO_TOOLS[0]
   const capability = capabilityForTool(toolId)
@@ -996,11 +998,62 @@ export default function StudioPage() {
             : '生成分镜脚本'
           : '立即生成'
   const displayEstimated = toolId === 'product' && !productStoryboard ? 4 : estimated
+  const storyboardMode = toolId === 'product' && !productStoryboard
+  const promptOptional = isComparisonTool || toolId === 'image_erase'
+  const primaryDisabled =
+    busy ||
+    (storyboardMode
+      ? currentSlots.length === 0
+      : !promptOptional && (prompts[toolId] || '').trim().length < 2)
+  const primaryTitle = primaryDisabled && !busy
+    ? storyboardMode
+      ? '请先上传至少 1 张产品参考图'
+      : '请填写至少 2 个字的创作提示词'
+    : storyboardMode
+      ? '生成分镜脚本'
+      : '提交生成'
+  const mobileCtaObscured = keyboardOpen || pickerOpen || Boolean(referencePreview) || inpaintOpen || skillsOpen
 
   useEffect(() => {
     if (toolId !== 'image' || count <= imageMax) return
     setCounts((current) => ({ ...current, image: imageMax }))
   }, [count, imageMax, toolId])
+
+  useEffect(() => {
+    const panel = toolsPanelRef.current
+    if (!panel || panel.scrollWidth <= panel.clientWidth) return
+    const active = panel.querySelector<HTMLElement>('.tool-btn.active')
+    if (!active) return
+    const panelRect = panel.getBoundingClientRect()
+    const activeRect = active.getBoundingClientRect()
+    const left = panel.scrollLeft + activeRect.left - panelRect.left - (panelRect.width - activeRect.width) / 2
+    panel.scrollTo({
+      left: Math.max(0, left),
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    })
+  }, [toolId])
+
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    const update = () => {
+      const overlap = window.innerHeight - viewport.height - viewport.offsetTop
+      const active = document.activeElement
+      const editing = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement
+      setKeyboardOpen(editing && overlap > 140)
+    }
+    viewport.addEventListener('resize', update)
+    viewport.addEventListener('scroll', update)
+    window.addEventListener('focusin', update)
+    window.addEventListener('focusout', update)
+    update()
+    return () => {
+      viewport.removeEventListener('resize', update)
+      viewport.removeEventListener('scroll', update)
+      window.removeEventListener('focusin', update)
+      window.removeEventListener('focusout', update)
+    }
+  }, [])
 
   useEffect(() => {
     if (toolId !== 'video' || !currentModel) return
@@ -2785,11 +2838,11 @@ export default function StudioPage() {
 
           <button
             type="button"
-            className="btn btn-accent btn-lg"
+            className={`btn btn-accent btn-lg studio-mobile-primary${mobileCtaObscured ? ' is-obscured' : ''}`}
             style={{ width: '100%', marginTop: 4 }}
             onClick={toolId === 'product' && !productStoryboard ? generateProductStoryboard : primary}
-            disabled={busy}
-            title={toolId === 'product' && !productStoryboard ? '生成分镜脚本' : '提交生成'}
+            disabled={primaryDisabled}
+            title={primaryTitle}
           >
             {busy ? '正在提交…' : isInpaint ? (isErase ? '生成消除结果' : '生成重绘结果') : primaryLabel}
           </button>
@@ -2813,7 +2866,7 @@ export default function StudioPage() {
       </div>
 
       <div className={`studio-grid${isInpaint ? ' is-local-edit' : ''}`}>
-        <aside className="studio-tools-panel" aria-label={`${STUDIO_TOOLS.length}项创作工具目录`}>
+        <aside ref={toolsPanelRef} className="studio-tools-panel" aria-label={`${STUDIO_TOOLS.length}项创作工具目录`}>
           {[
             ['base', '基础内容创作'],
             ['pod', 'POD 电商素材'],
@@ -2830,6 +2883,7 @@ export default function StudioPage() {
                     key={tool.id}
                     type="button"
                     className={`tool-btn ${toolId === tool.id ? 'active' : ''}`}
+                    aria-pressed={toolId === tool.id}
                     onClick={() => {
                       setToolId(tool.id)
                       setInpaintOpen(false)

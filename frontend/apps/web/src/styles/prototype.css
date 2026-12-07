@@ -4191,7 +4191,7 @@
         min-height: 44px;
       }
 
-      .studio-params-panel > .btn.btn-accent.btn-lg {
+      .studio-params-panel > .studio-mobile-primary {
         position: fixed;
         right: 14px;
         bottom: calc(72px + env(safe-area-inset-bottom));
@@ -4200,6 +4200,12 @@
         width: auto !important;
         border-radius: 12px;
         box-shadow: 0 12px 30px rgba(24, 24, 27, 0.22);
+      }
+
+      .studio-params-panel > .studio-mobile-primary.is-obscured,
+      body:has(.modal-backdrop.open) .studio-mobile-primary,
+      body:has(.drawer-backdrop.open) .studio-mobile-primary {
+        display: none;
       }
 
       #view-studio .studio-grid {
