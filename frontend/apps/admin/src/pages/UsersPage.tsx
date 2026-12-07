@@ -330,7 +330,7 @@ export default function UsersPage() {
                       </span>
                     </td>
                     <td>
-                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <div className="user-row-actions">
                         <button type="button" className="btn btn-outline btn-sm" onClick={() => openUser(user)}>编辑</button>
                         <button
                           type="button"

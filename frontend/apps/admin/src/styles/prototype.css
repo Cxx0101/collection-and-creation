@@ -449,7 +449,23 @@
     @media (max-width: 860px) {
       .sidebar { display: none; }
       .main-wrap { margin-left: 0; padding: 16px 14px 48px; }
-      .mobile-admin-bar { display: flex; margin-top: var(--header-h); }
+      .mobile-admin-bar {
+        position: sticky;
+        top: var(--header-h);
+        z-index: 24;
+        display: flex;
+        gap: 8px;
+        margin-top: var(--header-h);
+        padding: 8px 14px;
+        scroll-snap-type: x proximity;
+        scrollbar-width: none;
+      }
+      .mobile-admin-bar::-webkit-scrollbar { display: none; }
+      .mobile-admin-bar .btn {
+        flex: 0 0 auto;
+        min-height: 44px;
+        scroll-snap-align: start;
+      }
       .main-wrap { margin-top: 0; }
       .grid-2, .grid-3, .grid-4 { grid-template-columns: 1fr; }
     }

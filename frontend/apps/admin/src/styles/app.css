@@ -203,6 +203,66 @@ button.user-chip:hover {
 .admin-login-pane form { max-width: 390px; }
 .admin-login-pane .btn-lg { min-height: 46px; }
 
+.admin-login-brandline {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.admin-login-brandcopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.admin-login-product {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.user-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.user-row-actions .btn {
+  min-height: 32px;
+  padding: 0 9px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.user-row-actions .btn:first-child {
+  border-color: var(--border);
+  background: var(--bg-subtle);
+  color: var(--ink);
+}
+
+.user-row-actions .btn:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink);
+}
+
+.user-row-actions .btn-danger-outline {
+  border-color: transparent;
+  background: transparent;
+  color: var(--danger);
+}
+
+.user-row-actions .btn-danger-outline:hover {
+  border-color: var(--danger-border);
+  background: var(--danger-bg);
+}
+
 .admin-login-error {
   max-width: 390px;
   border: 1px solid var(--danger-border);

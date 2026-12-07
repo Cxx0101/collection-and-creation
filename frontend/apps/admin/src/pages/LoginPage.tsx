@@ -53,11 +53,12 @@ export default function LoginPage() {
         </div>
       </div>
       <div className="admin-login-pane">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div className="admin-login-brandline">
           <span className="brand-mark" aria-hidden="true">
             <ShieldIcon size={19} />
           </span>
-          <div>
+          <div className="admin-login-brandcopy">
+            <span className="admin-login-product">SparkStudio</span>
             <h2>管理员登录</h2>
           </div>
         </div>
