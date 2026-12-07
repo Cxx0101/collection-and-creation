@@ -23,14 +23,20 @@ func (s *Server) ListMyLedger(c *gin.Context) {
 	u := CurrentUser(c)
 	limit := 100
 	var list []models.CreditTransaction
-	s.DB.Where("user_id = ?", u.ID).Order("id desc").Limit(limit).Find(&list)
+	if err := s.DB.Where("user_id = ?", u.ID).Order("id desc").Limit(limit).Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "积分流水加载失败", err)
+		return
+	}
 	OK(c, list)
 }
 
 func (s *Server) ListMyOrders(c *gin.Context) {
 	u := CurrentUser(c)
 	var list []models.PaymentOrder
-	s.DB.Where("user_id = ?", u.ID).Order("id desc").Limit(50).Find(&list)
+	if err := s.DB.Where("user_id = ?", u.ID).Order("id desc").Limit(50).Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "充值订单加载失败", err)
+		return
+	}
 	for index := range list {
 		hydrateOrderQRCode(&list[index])
 	}
@@ -45,7 +51,7 @@ type createOrderReq struct {
 func (s *Server) CreateOrder(c *gin.Context) {
 	var req createOrderReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "充值订单请求参数格式错误")
 		return
 	}
 	if req.Channel != "alipay" && req.Channel != "wechat" {
@@ -60,8 +66,11 @@ func (s *Server) CreateOrder(c *gin.Context) {
 		return
 	}
 	var pkg models.CreditPackage
-	if err := s.DB.Where("id = ? AND enabled = ?", req.PackageID, true).First(&pkg).Error; err != nil {
+	if err := s.DB.Where("id = ? AND enabled = ?", req.PackageID, true).First(&pkg).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "积分套餐不存在或已下架")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取积分套餐失败", err)
 		return
 	}
 	u := CurrentUser(c)
@@ -100,7 +109,11 @@ func (s *Server) CreateOrder(c *gin.Context) {
 		}
 		return tx.Create(&order).Error
 	}); err != nil {
-		Fail(c, 500, "订单创建失败")
+		if errors.Is(err, errAccountInactive) {
+			Fail(c, http.StatusForbidden, "账号已停用，无法创建充值订单")
+		} else {
+			FailWithError(c, 500, "订单创建失败", err)
+		}
 		return
 	}
 	if !mockMode {
@@ -121,7 +134,7 @@ func (s *Server) CreateOrder(c *gin.Context) {
 		if err := s.DB.Model(&order).Updates(map[string]interface{}{
 			"pay_url": order.PayURL, "pay_mode": order.PayMode,
 		}).Error; err != nil {
-			Fail(c, 500, "支付订单保存失败")
+			FailWithError(c, 500, "支付订单保存失败", err)
 			return
 		}
 	}
@@ -132,8 +145,11 @@ func (s *Server) CreateOrder(c *gin.Context) {
 func (s *Server) GetMyOrder(c *gin.Context) {
 	u := CurrentUser(c)
 	var order models.PaymentOrder
-	if err := s.DB.Where("order_no = ? AND user_id = ?", c.Param("orderNo"), u.ID).First(&order).Error; err != nil {
+	if err := s.DB.Where("order_no = ? AND user_id = ?", c.Param("orderNo"), u.ID).First(&order).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "订单不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取订单失败", err)
 		return
 	}
 	if (order.Status == "pending" || order.Status == "failed") && order.Gateway == "fyepay" {
@@ -155,8 +171,11 @@ func (s *Server) MockPayOrder(c *gin.Context) {
 	}
 	u := CurrentUser(c)
 	var order models.PaymentOrder
-	if err := s.DB.Where("order_no = ? AND user_id = ?", c.Param("orderNo"), u.ID).First(&order).Error; err != nil {
+	if err := s.DB.Where("order_no = ? AND user_id = ?", c.Param("orderNo"), u.ID).First(&order).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "订单不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取订单失败", err)
 		return
 	}
 	if order.Gateway != "mock" && !(order.Gateway == "" && strings.HasPrefix(order.PayURL, "/credits?mockOrder=")) {
@@ -169,11 +188,16 @@ func (s *Server) MockPayOrder(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		Fail(c, 500, "支付入账失败")
+		FailWithError(c, 500, "支付入账失败", err)
 		return
 	}
 	hydrateOrderQRCode(&order)
-	OK(c, gin.H{"order": order, "credits": CurrentUserBalance(s, u.ID)})
+	credits, err := CurrentUserBalance(s, u.ID)
+	if err != nil {
+		FailWithError(c, 500, "支付已入账，但读取最新积分余额失败", err)
+		return
+	}
+	OK(c, gin.H{"order": order, "credits": credits})
 }
 
 func (s *Server) AlipayNotify(c *gin.Context) {
@@ -301,12 +325,12 @@ func newOrderNo() string {
 	return "SS" + time.Now().Format("20060102150405") + fmt.Sprintf("%x", b)
 }
 
-func CurrentUserBalance(s *Server, userID uint) int64 {
+func CurrentUserBalance(s *Server, userID uint) (int64, error) {
 	var u models.User
 	if err := s.DB.First(&u, userID).Error; err != nil {
-		return 0
+		return 0, err
 	}
-	return u.Credits
+	return u.Credits, nil
 }
 
 func formatCredits(n int64) string { return strconv.FormatInt(n, 10) }

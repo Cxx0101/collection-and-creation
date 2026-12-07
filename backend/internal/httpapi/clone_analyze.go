@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
+
 	"sparkstudio/backend/internal/ai"
 	"sparkstudio/backend/internal/models"
 	"sparkstudio/backend/internal/tikhub"
@@ -92,7 +94,13 @@ func (s *Server) cloneSourceNote(ctx context.Context, ownerID uint, sourceURL st
 		return nil, nil
 	}
 	var tk models.TikhubConfig
-	if err := s.DB.First(&tk).Error; err != nil || !tk.Enabled {
+	if err := s.DB.First(&tk).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("读取 TikHub 配置失败：%w", err)
+		}
+		return nil, errors.New("这条原帖不在个人采集库中，请先采集该笔记或启用 TikHub 通道后再复刻")
+	}
+	if !tk.Enabled {
 		return nil, errors.New("这条原帖不在个人采集库中，请先采集该笔记或启用 TikHub 通道后再复刻")
 	}
 	client, err := tikhub.New(tikhub.Config{
@@ -127,6 +135,44 @@ func clonePhotoSourceError(imageURLCount int) error {
 		return errors.New("没有读到原帖图片，无法按原帖复刻。请先在采集页采集这条笔记，或改用不带原链接的图文创作")
 	}
 	return errors.New("原帖图片全部下载失败，无法按原帖复刻。请稍后重试或先采集这条笔记")
+}
+
+const cloneStoryboardTargetSeconds = 5.0
+
+func splitCloneStoryboardRanges(shots []cloneClipRange) []cloneClipRange {
+	counts := make([]int, len(shots))
+	for index := range counts {
+		counts[index] = 1
+	}
+	total := len(shots)
+	for total < cloneMaxShots {
+		longestIndex, longestSeconds := -1, cloneStoryboardTargetSeconds
+		for index, shot := range shots {
+			seconds := (shot.End - shot.Start) / float64(counts[index])
+			if seconds > longestSeconds {
+				longestIndex, longestSeconds = index, seconds
+			}
+		}
+		if longestIndex == -1 {
+			break
+		}
+		counts[longestIndex]++
+		total++
+	}
+
+	ranges := make([]cloneClipRange, 0, total)
+	for index, shot := range shots {
+		start := shot.Start
+		for part := 1; part <= counts[index]; part++ {
+			end := shot.End
+			if part < counts[index] {
+				end = shot.Start + (shot.End-shot.Start)*float64(part)/float64(counts[index])
+			}
+			ranges = append(ranges, cloneClipRange{Start: start, End: end, ContinuesShot: part > 1})
+			start = end
+		}
+	}
+	return ranges
 }
 
 func cloneEvidencePositions(ranges []cloneClipRange) [][]float64 {
@@ -320,12 +366,13 @@ func (s *Server) resolveCloneAnalysis(
 			return media, nil, nil, err
 		}
 	}
-	media.Ranges, err = detectCloneShots(ctx, sourcePath, probe.Duration)
+	shots, err := detectCloneShots(ctx, sourcePath, probe.Duration)
 	if err != nil {
 		return media, nil, nil, err
 	}
-	limitedByShots := len(media.Ranges) > cloneMaxShots
-	media.Ranges = media.Ranges[:min(len(media.Ranges), cloneMaxShots)]
+	limitedByShots := len(shots) > cloneMaxShots
+	shots = shots[:min(len(shots), cloneMaxShots)]
+	media.Ranges = splitCloneStoryboardRanges(shots)
 	media.SourceDuration = media.Ranges[len(media.Ranges)-1].End
 	media.SourceRatio = nearestCloneVideoRatio(probe.Width, probe.Height)
 	media.FrameKeys = make([]string, len(media.Ranges))
@@ -351,7 +398,7 @@ func (s *Server) resolveCloneAnalysis(
 			}
 			references = append(references, ai.Reference{Kind: "image", MIME: "image/jpeg", Data: data})
 		}
-		rangeLabels = append(rangeLabels, fmt.Sprintf("参考图 %d–%d（镜头内按时间顺序排列）", first, len(references)))
+		rangeLabels = append(rangeLabels, fmt.Sprintf("参考图 %d–%d（段内按时间顺序排列）", first, len(references)))
 	}
 	videoData, err := os.ReadFile(sourcePath)
 	if err != nil {
@@ -363,7 +410,8 @@ func (s *Server) resolveCloneAnalysis(
 	}
 	media.HasVideo = true
 	media.SampledFrames = len(references)
-	media.Note = fmt.Sprintf("已按原片 %.2f 秒的剪辑点提取 %d 镜、%d 张动作证据帧。", media.SourceDuration, len(media.Ranges), media.SampledFrames)
+	media.Note = fmt.Sprintf("已分析原片前 %.2f 秒，检测到 %d 个镜头，拆为 %d 段分镜，提取 %d 张动作证据帧。",
+		media.SourceDuration, len(shots), len(media.Ranges), media.SampledFrames)
 	if limitedByShots {
 		media.Note += "原片超过 36 镜，本次分析保留开头 36 镜。"
 	}
@@ -373,7 +421,13 @@ func (s *Server) resolveCloneAnalysis(
 func (s *Server) obtainCloneVideo(ctx context.Context, ownerID uint, req *cloneAnalyzeReq, item *models.CollectionItem, referer, destination string) (cloneVideoProbe, string, error) {
 	if req.AssetID > 0 {
 		var asset models.Asset
-		if err := s.DB.Where("id = ? AND owner_user_id = ? AND kind = ?", req.AssetID, ownerID, "video").First(&asset).Error; err != nil || asset.ObjectKey == "" {
+		if err := s.DB.Where("id = ? AND owner_user_id = ? AND kind = ?", req.AssetID, ownerID, "video").First(&asset).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return cloneVideoProbe{}, "", errors.New("原视频资产不存在，请重新上传")
+			}
+			return cloneVideoProbe{}, "", fmt.Errorf("读取原视频资产失败：%w", err)
+		}
+		if asset.ObjectKey == "" {
 			return cloneVideoProbe{}, "", errors.New("原视频资产不存在，请重新上传")
 		}
 		if err := s.copyObjectToFile(ctx, asset.ObjectKey, destination); err != nil {
@@ -441,7 +495,13 @@ func (s *Server) obtainCloneVideo(ctx context.Context, ownerID uint, req *cloneA
 
 func (s *Server) refreshCloneDouyinVideo(ctx context.Context, pageURL, destination string) (cloneVideoProbe, string, error) {
 	var tk models.TikhubConfig
-	if err := s.DB.First(&tk).Error; err != nil || !tk.Enabled {
+	if err := s.DB.First(&tk).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return cloneVideoProbe{}, "", fmt.Errorf("读取 TikHub 配置失败：%w", err)
+		}
+		return cloneVideoProbe{}, "", errors.New("TikHub 直链刷新未启用")
+	}
+	if !tk.Enabled {
 		return cloneVideoProbe{}, "", errors.New("TikHub 直链刷新未启用")
 	}
 	client, err := tikhub.New(tikhub.Config{
@@ -485,6 +545,7 @@ func mapCloneResultToRanges(result cloneAnalyzeResult, media cloneAnalysisMedia)
 		scene.Start = clipped.Start
 		scene.End = clipped.End
 		scene.Time = cloneRangeTimeLabel(clipped.Start, clipped.End)
+		scene.ContinuesShot = clipped.ContinuesShot
 		if index < len(media.FrameKeys) {
 			scene.SourceFrameKey = media.FrameKeys[index]
 		}

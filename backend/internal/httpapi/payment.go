@@ -92,7 +92,7 @@ func (s *Server) createAlipayPayment(ctx context.Context, order *models.PaymentO
 	bizContent, err := json.Marshal(map[string]string{
 		"out_trade_no":     order.OrderNo,
 		"total_amount":     formatYuan(order.AmountCents),
-		"subject":          truncateRunes("星芒创作积分-"+order.PackageName, 64),
+		"subject":          truncateRunes("积分-"+order.PackageName, 64),
 		"timeout_express":  "30m",
 		"product_code":     "FACE_TO_FACE_PAYMENT",
 		"integration_type": "PCWEB",
@@ -171,7 +171,7 @@ func (s *Server) createWechatPayment(ctx context.Context, order *models.PaymentO
 	bodyPayload := map[string]interface{}{
 		"appid":        appID,
 		"mchid":        mchID,
-		"description":  truncateRunes("星芒创作积分-"+order.PackageName, 127),
+		"description":  truncateRunes("积分-"+order.PackageName, 127),
 		"out_trade_no": order.OrderNo,
 		"notify_url":   s.paymentNotifyURL("wechat"),
 		"time_expire":  order.ExpiresAt.Format(time.RFC3339),

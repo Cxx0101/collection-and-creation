@@ -659,37 +659,37 @@ export default function CreditsPage() {
         {receiptOrder ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div className="switch-row">
-              <span>订单号</span>
+              <span>订单号：</span>
               <strong className="tabular">{receiptOrder.orderNo}</strong>
             </div>
             <div className="switch-row">
-              <span>充值套餐</span>
+              <span>充值套餐：</span>
               <strong>{receiptOrder.packageName}</strong>
             </div>
             <div className="switch-row">
-              <span>支付渠道</span>
+              <span>支付渠道：</span>
               <strong>{CHANNEL_LABELS[receiptOrder.channel] || receiptOrder.channel}</strong>
             </div>
             <div className="switch-row">
-              <span>实付金额</span>
+              <span>实付金额：</span>
               <strong className="tabular">{money(receiptOrder.amountCents)}</strong>
             </div>
             <div className="switch-row">
-              <span>到账积分</span>
+              <span>到账积分：</span>
               <strong className="tabular">{(receiptOrder.credits + receiptOrder.bonusCredits).toLocaleString()}</strong>
             </div>
             <div className="switch-row">
-              <span>订单状态</span>
+              <span>订单状态：</span>
               <span className={`badge ${receiptOrder.status === 'paid' ? 'badge-success' : 'badge-warning'}`}>
                 {STATUS_LABELS[receiptOrder.status] || receiptOrder.status}
               </span>
             </div>
             <div className="switch-row">
-              <span>创建时间</span>
+              <span>创建时间：</span>
               <strong>{new Date(receiptOrder.createdAt).toLocaleString()}</strong>
             </div>
             <div className="switch-row">
-              <span>支付时间</span>
+              <span>支付时间：</span>
               <strong>{receiptOrder.paidAt ? new Date(receiptOrder.paidAt).toLocaleString() : '—'}</strong>
             </div>
           </div>

@@ -35,8 +35,9 @@ const (
 )
 
 type cloneClipRange struct {
-	Start float64
-	End   float64
+	Start         float64
+	End           float64
+	ContinuesShot bool
 }
 
 type cloneVideoProbe struct {
@@ -759,14 +760,17 @@ func cloneRangesPrompt(ranges []cloneClipRange, labels []string) string {
 		return ""
 	}
 	var builder strings.Builder
-	builder.WriteString("原片镜头切分（必须逐镜覆盖，不得合并或新增镜头）：\n")
+	builder.WriteString("原片分镜时间段（每段对应一个条目，按顺序完整覆盖）：\n")
 	for index, clipped := range ranges {
 		label := ""
 		if index < len(labels) {
 			label = "，" + labels[index]
 		}
+		if clipped.ContinuesShot {
+			label += "，延续上一段机位与画面，无剪辑切点"
+		}
 		builder.WriteString(fmt.Sprintf(
-			"镜头%d：%.2f–%.2fs（%.2f 秒）%s\n",
+			"第%d段：%.2f–%.2fs（%.2f 秒）%s\n",
 			index+1, clipped.Start, clipped.End, clipped.End-clipped.Start, label,
 		))
 	}

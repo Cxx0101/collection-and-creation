@@ -670,15 +670,9 @@ export default function LibraryPage() {
           </>
         }
       >
-        <div className="grid-2">
-          <div className="field">
-            <span className="field-label">商品名称</span>
-            <input className="input" value={productForm.name} onChange={(event) => setProductForm((current) => ({ ...current, name: event.target.value }))} placeholder="如：冰感原纱防晒衣" />
-          </div>
-          <div className="field">
-            <span className="field-label">展示风格种子（0–5）</span>
-            <input className="input tabular" type="number" min={0} max={5} value={productForm.seed} onChange={(event) => setProductForm((current) => ({ ...current, seed: Number(event.target.value) }))} />
-          </div>
+        <div className="field">
+          <span className="field-label">商品名称</span>
+          <input className="input" value={productForm.name} onChange={(event) => setProductForm((current) => ({ ...current, name: event.target.value }))} placeholder="如：冰感原纱防晒衣" />
         </div>
         <div className="field">
           <span className="field-label">商品描述与核心卖点</span>

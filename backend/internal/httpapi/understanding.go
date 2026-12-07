@@ -41,7 +41,7 @@ func (s *Server) runUnderstanding(
 		defer cancel()
 		text, err := ai.GenerateText(callCtx, ai.Provider{
 			Protocol: custom.Provider, BaseURL: custom.BaseURL, APIKey: apiKey,
-			SecretKey: decryptSecret(custom.SecretKey), Model: customModelName(modelID, custom.Models),
+			SecretKey: decryptSecret(custom.SecretKey), Model: model.ModelID,
 		}, system, prompt, nil)
 		if err != nil {
 			return "", 0, "custom", err

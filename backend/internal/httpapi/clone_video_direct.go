@@ -66,9 +66,13 @@ func composeDirectClonePrompt(scenes []cloneSceneInput, params map[string]interf
 		if scene.Start >= float64(duration) {
 			break
 		}
-		fmt.Fprintf(&prompt, "镜头%d（%.2f–%.2f秒）：%s。机位与运镜：%s。\n",
+		fmt.Fprintf(&prompt, "第%d段（%.2f–%.2f秒）：%s。机位与运镜：%s。",
 			scene.Index, scene.Start, min(scene.End, float64(duration)),
 			firstNonEmptyText(scene.Prompt, scene.Description), firstNonEmptyText(scene.Camera, "以原片机位为准"))
+		if scene.ContinuesShot {
+			prompt.WriteString("本段延续上一段画面，在段落边界保持镜头连续。")
+		}
+		prompt.WriteByte('\n')
 		if scene.ShootingSetup != "" {
 			prompt.WriteString("实拍布景：" + scene.ShootingSetup + "。\n")
 		}
@@ -324,15 +328,17 @@ func finalizeDirectCloneVideo(ctx context.Context, input, source, output string,
 }
 
 func cloneCutsMatch(planned []cloneSceneInput, detected []cloneClipRange) bool {
-	if len(planned) != len(detected) {
-		return false
-	}
+	detectedIndex := 0
 	for index, scene := range planned {
-		if math.Abs(scene.End-detected[index].End) > 0.4 {
+		if index+1 < len(planned) && planned[index+1].ContinuesShot {
+			continue
+		}
+		if detectedIndex >= len(detected) || math.Abs(scene.End-detected[detectedIndex].End) > 0.4 {
 			return false
 		}
+		detectedIndex++
 	}
-	return true
+	return detectedIndex == len(detected)
 }
 
 func (s *Server) pollDirectCloneVideo(ctx context.Context, jobID uint, provider ai.Provider, taskID string) ([]byte, error) {

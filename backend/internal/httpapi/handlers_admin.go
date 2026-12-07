@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -31,13 +32,13 @@ func (s *Server) AdminStats(c *gin.Context) {
 	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, beijing)
 	db, err := s.DB.DB()
 	if err != nil {
-		Fail(c, http.StatusServiceUnavailable, "数据库状态不可用")
+		FailWithError(c, http.StatusServiceUnavailable, "数据库状态不可用", err)
 		return
 	}
 	pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := db.PingContext(pingCtx); err != nil {
-		Fail(c, http.StatusServiceUnavailable, "数据库连接不可用")
+		FailWithError(c, http.StatusServiceUnavailable, "数据库连接不可用", err)
 		return
 	}
 	var totalUsers, activeUsers, todayUsers, studioJobs, studioQueued, studioRunning, waitingJobs int64
@@ -66,7 +67,7 @@ func (s *Server) AdminStats(c *gin.Context) {
 	}
 	for _, count := range counts {
 		if err := count.query.Count(count.dest).Error; err != nil {
-			Fail(c, http.StatusServiceUnavailable, "运营统计加载失败")
+			FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
 			return
 		}
 	}
@@ -81,7 +82,7 @@ func (s *Server) AdminStats(c *gin.Context) {
 	}
 	for _, total := range totals {
 		if err := total.query.Scan(total.dest).Error; err != nil {
-			Fail(c, http.StatusServiceUnavailable, "运营统计加载失败")
+			FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
 			return
 		}
 	}
@@ -94,17 +95,23 @@ func (s *Server) AdminStats(c *gin.Context) {
 	pool := db.Stats()
 	var version string
 	if err := s.DB.WithContext(ctx).Raw("SELECT VERSION()").Scan(&version).Error; err != nil {
-		Fail(c, http.StatusServiceUnavailable, "数据库版本读取失败")
+		FailWithError(c, http.StatusServiceUnavailable, "数据库版本读取失败", err)
 		return
 	}
-	if !strings.HasPrefix(version, "8.") {
-		Fail(c, http.StatusServiceUnavailable, "生产数据库要求 MySQL 8")
+	if !strings.HasPrefix(version, "5.7.") && !strings.HasPrefix(version, "8.") {
+		Fail(c, http.StatusServiceUnavailable, "生产数据库需要 MySQL 5.7 或 8")
 		return
 	}
 	var storage models.StorageConfig
-	s.DB.WithContext(ctx).Where("enabled = ?", true).First(&storage)
+	if err := s.DB.WithContext(ctx).Where("enabled = ?", true).First(&storage).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		FailWithError(c, http.StatusServiceUnavailable, "读取存储状态失败", err)
+		return
+	}
 	var tk models.TikhubConfig
-	s.DB.WithContext(ctx).First(&tk)
+	if err := s.DB.WithContext(ctx).First(&tk).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		FailWithError(c, http.StatusServiceUnavailable, "读取采集配置状态失败", err)
+		return
+	}
 	fyepayReady := s.fyepayEnabled() && s.fyepayReady()
 	alipayDirectEnabled := s.SettingBool("payment.alipay.enabled", false)
 	wechatDirectEnabled := s.SettingBool("payment.wechat.enabled", false)
@@ -146,11 +153,11 @@ func (s *Server) AdminTrend(c *gin.Context) {
 		end := start.AddDate(0, 0, 1)
 		var recharge, consumed int64
 		if err := s.DB.WithContext(c.Request.Context()).Model(&models.PaymentOrder{}).Where("status = ? AND paid_at >= ? AND paid_at < ?", "paid", start, end).Select("COALESCE(SUM(amount_cents),0)").Scan(&recharge).Error; err != nil {
-			Fail(c, http.StatusServiceUnavailable, "充值趋势加载失败")
+			FailWithError(c, http.StatusServiceUnavailable, "充值趋势加载失败", err)
 			return
 		}
 		if err := s.DB.WithContext(c.Request.Context()).Model(&models.CreditTransaction{}).Where("created_at >= ? AND created_at < ? AND delta_consumed > 0", start, end).Select("COALESCE(SUM(delta_consumed),0)").Scan(&consumed).Error; err != nil {
-			Fail(c, http.StatusServiceUnavailable, "积分消耗趋势加载失败")
+			FailWithError(c, http.StatusServiceUnavailable, "积分消耗趋势加载失败", err)
 			return
 		}
 		out = append(out, gin.H{
@@ -181,9 +188,15 @@ func (s *Server) AdminListUsers(c *gin.Context) {
 		q = q.Where("status = ?", status)
 	}
 	var total int64
-	q.Count(&total)
+	if err := q.Count(&total).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "用户总数加载失败", err)
+		return
+	}
 	var list []models.User
-	q.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list)
+	if err := q.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "用户列表加载失败", err)
+		return
+	}
 	out := make([]gin.H, 0, len(list))
 	for _, item := range list {
 		out = append(out, adminUserResponse(item))
@@ -212,7 +225,7 @@ type adminUserReq struct {
 func (s *Server) AdminCreateUser(c *gin.Context) {
 	var req adminUserReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "用户创建请求参数格式错误")
 		return
 	}
 	req.Phone = strings.TrimSpace(req.Phone)
@@ -231,14 +244,17 @@ func (s *Server) AdminCreateUser(c *gin.Context) {
 		req.Status = "active"
 	}
 	var exists int64
-	s.DB.Model(&models.User{}).Where("phone = ?", req.Phone).Count(&exists)
+	if err := s.DB.Model(&models.User{}).Where("phone = ?", req.Phone).Count(&exists).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "手机号重复检查失败", err)
+		return
+	}
 	if exists > 0 {
 		Fail(c, 409, "手机号已存在")
 		return
 	}
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
-		Fail(c, 400, "密码无法保存，请检查长度")
+		FailWithError(c, 400, "密码无法保存，请检查长度", err)
 		return
 	}
 	req.Nickname = strings.TrimSpace(req.Nickname)
@@ -266,7 +282,7 @@ func (s *Server) AdminCreateUser(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
-		Fail(c, 500, "用户创建失败")
+		FailWithError(c, 500, "用户创建失败", err)
 		return
 	}
 	OK(c, adminUserResponse(u))
@@ -281,12 +297,15 @@ type adminUpdateUserReq struct {
 func (s *Server) AdminUpdateUser(c *gin.Context) {
 	var req adminUpdateUserReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "用户保存请求参数格式错误")
 		return
 	}
 	var u models.User
-	if err := s.DB.First(&u, IDParam(c, "id")).Error; err != nil {
+	if err := s.DB.First(&u, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "用户不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取用户失败", err)
 		return
 	}
 	me := CurrentUser(c)
@@ -317,11 +336,14 @@ func (s *Server) AdminUpdateUser(c *gin.Context) {
 	}
 	if len(updates) > 0 {
 		if err := s.DB.Model(&u).Updates(updates).Error; err != nil {
-			Fail(c, 500, "用户更新失败")
+			FailWithError(c, 500, "用户更新失败", err)
 			return
 		}
 	}
-	s.DB.First(&u, u.ID)
+	if err := s.DB.First(&u, u.ID).Error; err != nil {
+		FailWithError(c, 500, "用户已保存，但读取最新资料失败", err)
+		return
+	}
 	OK(c, adminUserResponse(u))
 }
 
@@ -392,11 +414,18 @@ func (s *Server) AdminDeleteUser(c *gin.Context) {
 		Fail(c, 409, retained.Error())
 		return
 	case err != nil:
-		Fail(c, 500, "用户删除失败")
+		FailWithError(c, 500, "用户删除失败", err)
 		return
 	}
+	var cleanupErr error
 	for _, key := range objectKeys {
-		_ = s.deleteObject(context.Background(), key)
+		if err := s.deleteObject(context.Background(), key); err != nil && cleanupErr == nil {
+			cleanupErr = fmt.Errorf("对象 %s 清理失败：%w", key, err)
+		}
+	}
+	if cleanupErr != nil {
+		FailWithError(c, http.StatusBadGateway, "用户记录已删除，但部分存储文件清理失败", cleanupErr)
+		return
 	}
 	OK(c, gin.H{"deleted": true})
 }
@@ -406,13 +435,20 @@ func (s *Server) AdminAdjustCredits(c *gin.Context) {
 		Delta int64  `json:"delta"`
 		Note  string `json:"note"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.Delta == 0 {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "积分调整请求参数格式错误")
+		return
+	}
+	if req.Delta == 0 {
 		Fail(c, 400, "请输入非零的积分调整值")
 		return
 	}
 	var u models.User
-	if err := s.DB.First(&u, IDParam(c, "id")).Error; err != nil {
+	if err := s.DB.First(&u, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "用户不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取用户失败", err)
 		return
 	}
 	if req.Note == "" {
@@ -439,7 +475,10 @@ func (s *Server) AdminAdjustCredits(c *gin.Context) {
 		Fail(c, 400, err.Error())
 		return
 	}
-	s.DB.First(&u, u.ID)
+	if err := s.DB.First(&u, u.ID).Error; err != nil {
+		FailWithError(c, 500, "积分已调整，但读取最新用户资料失败", err)
+		return
+	}
 	OK(c, adminUserResponse(u))
 }
 
@@ -447,7 +486,10 @@ func (s *Server) AdminResetPassword(c *gin.Context) {
 	var req struct {
 		NewPassword string `json:"newPassword"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		FailBind(c, err, "密码重置请求参数格式错误")
+		return
+	}
 	tempPassword := strings.TrimSpace(req.NewPassword)
 	if tempPassword == "" {
 		tempPassword = randomPassword(10)
@@ -461,17 +503,20 @@ func (s *Server) AdminResetPassword(c *gin.Context) {
 		return
 	}
 	var u models.User
-	if err := s.DB.First(&u, IDParam(c, "id")).Error; err != nil {
+	if err := s.DB.First(&u, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "用户不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取用户失败", err)
 		return
 	}
 	hash, err := auth.HashPassword(tempPassword)
 	if err != nil {
-		Fail(c, 400, "密码无法保存，请检查长度")
+		FailWithError(c, 400, "密码无法保存，请检查长度", err)
 		return
 	}
 	if err := s.DB.Model(&u).Updates(map[string]interface{}{"password_hash": hash, "token_version": u.TokenVersion + 1}).Error; err != nil {
-		Fail(c, 500, "密码重置失败")
+		FailWithError(c, 500, "密码重置失败", err)
 		return
 	}
 	OK(c, gin.H{"reset": true, "temporaryPassword": tempPassword})
@@ -490,13 +535,20 @@ type adminPackageReq struct {
 
 func (s *Server) AdminListPackages(c *gin.Context) {
 	var list []models.CreditPackage
-	s.DB.Order("sort_order asc, id asc").Find(&list)
+	if err := s.DB.Order("sort_order asc, id asc").Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "套餐列表加载失败", err)
+		return
+	}
 	OK(c, list)
 }
 
 func (s *Server) AdminCreatePackage(c *gin.Context) {
 	var req adminPackageReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "套餐创建请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
 		Fail(c, 400, "套餐名称不能为空")
 		return
 	}
@@ -510,7 +562,7 @@ func (s *Server) AdminCreatePackage(c *gin.Context) {
 		SortOrder: req.SortOrder, Enabled: req.Enabled,
 	}
 	if err := s.DB.Create(&row).Error; err != nil {
-		Fail(c, 500, "套餐创建失败")
+		FailWithError(c, 500, "套餐创建失败", err)
 		return
 	}
 	OK(c, row)
@@ -518,7 +570,11 @@ func (s *Server) AdminCreatePackage(c *gin.Context) {
 
 func (s *Server) AdminUpdatePackage(c *gin.Context) {
 	var req adminPackageReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "套餐保存请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
 		Fail(c, 400, "套餐名称不能为空")
 		return
 	}
@@ -527,15 +583,18 @@ func (s *Server) AdminUpdatePackage(c *gin.Context) {
 		return
 	}
 	var row models.CreditPackage
-	if err := s.DB.First(&row, IDParam(c, "id")).Error; err != nil {
+	if err := s.DB.First(&row, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "套餐不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取套餐失败", err)
 		return
 	}
 	row.Name, row.BadgeText, row.Description = req.Name, req.BadgeText, req.Description
 	row.PriceCents, row.Credits, row.BonusCredits = req.PriceCents, req.Credits, req.BonusCredits
 	row.SortOrder, row.Enabled = req.SortOrder, req.Enabled
 	if err := s.DB.Save(&row).Error; err != nil {
-		Fail(c, 500, "套餐保存失败")
+		FailWithError(c, 500, "套餐保存失败", err)
 		return
 	}
 	OK(c, row)
@@ -543,12 +602,19 @@ func (s *Server) AdminUpdatePackage(c *gin.Context) {
 
 func (s *Server) AdminDeletePackage(c *gin.Context) {
 	var count int64
-	s.DB.Model(&models.PaymentOrder{}).Where("package_id = ? AND status = ?", IDParam(c, "id"), "pending").Count(&count)
+	if err := s.DB.Model(&models.PaymentOrder{}).Where("package_id = ? AND status = ?", IDParam(c, "id"), "pending").Count(&count).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "检查套餐关联订单失败", err)
+		return
+	}
 	if count > 0 {
 		Fail(c, 409, "该套餐存在待支付订单，暂时无法删除，可先下架")
 		return
 	}
 	res := s.DB.Delete(&models.CreditPackage{}, IDParam(c, "id"))
+	if res.Error != nil {
+		FailWithError(c, 500, "套餐删除失败", res.Error)
+		return
+	}
 	if res.RowsAffected == 0 {
 		Fail(c, 404, "套餐不存在")
 		return
@@ -565,8 +631,15 @@ func (s *Server) AdminListOrders(c *gin.Context) {
 		q = q.Where("channel = ?", channel)
 	}
 	var list []models.PaymentOrder
-	q.Order("id desc").Limit(200).Find(&list)
-	users := userBriefMap(s, orderUserIDs(list))
+	if err := q.Order("id desc").Limit(200).Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "订单列表加载失败", err)
+		return
+	}
+	users, err := userBriefMap(s, orderUserIDs(list))
+	if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "订单用户信息加载失败", err)
+		return
+	}
 	out := make([]gin.H, 0, len(list))
 	for _, order := range list {
 		out = append(out, gin.H{"order": order, "user": users[order.UserID]})
@@ -578,15 +651,21 @@ func (s *Server) AdminMarkPaid(c *gin.Context) {
 	var req struct {
 		TradeNo string `json:"tradeNo"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		FailBind(c, err, "订单核销请求参数格式错误")
+		return
+	}
 	tradeNo := strings.TrimSpace(req.TradeNo)
 	if tradeNo == "" || len(tradeNo) > 128 {
 		Fail(c, 400, "请填写支付渠道的真实交易号（128 字符以内），确认线下到账后再核销")
 		return
 	}
 	var order models.PaymentOrder
-	if err := s.DB.First(&order, IDParam(c, "id")).Error; err != nil {
+	if err := s.DB.First(&order, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "订单不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取订单失败", err)
 		return
 	}
 	operator := CurrentUser(c)
@@ -601,7 +680,7 @@ func (s *Server) AdminMarkPaid(c *gin.Context) {
 func (s *Server) AdminGetSettings(c *gin.Context) {
 	var rows []models.SystemSetting
 	if err := s.DB.WithContext(c.Request.Context()).Order("`key` asc").Find(&rows).Error; err != nil {
-		Fail(c, http.StatusServiceUnavailable, "配置读取失败，请稍后重试")
+		FailWithError(c, http.StatusServiceUnavailable, "配置读取失败，请稍后重试", err)
 		return
 	}
 	settings := make(map[string]string)
@@ -621,7 +700,11 @@ func (s *Server) AdminUpdateSettings(c *gin.Context) {
 	var req struct {
 		Settings map[string]interface{} `json:"settings"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || len(req.Settings) == 0 {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "配置保存请求参数格式错误")
+		return
+	}
+	if len(req.Settings) == 0 {
 		Fail(c, 400, "没有可保存的配置")
 		return
 	}
@@ -657,7 +740,7 @@ func (s *Server) AdminUpdateSettings(c *gin.Context) {
 		if strings.Contains(err.Error(), "暂不能启用") {
 			Fail(c, http.StatusBadRequest, err.Error())
 		} else {
-			Fail(c, http.StatusServiceUnavailable, "配置保存失败，所有更改均已撤销")
+			FailWithError(c, http.StatusServiceUnavailable, "配置保存失败，所有更改均已撤销", err)
 		}
 		return
 	}
@@ -666,7 +749,10 @@ func (s *Server) AdminUpdateSettings(c *gin.Context) {
 
 func (s *Server) AdminListProviders(c *gin.Context) {
 	var list []models.ProviderConfig
-	s.DB.Preload("Models").Order("sort_order asc, id asc").Find(&list)
+	if err := s.DB.Preload("Models").Order("sort_order asc, id asc").Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "供应商列表加载失败", err)
+		return
+	}
 	out := make([]gin.H, 0, len(list))
 	for _, p := range list {
 		out = append(out, gin.H{
@@ -691,7 +777,11 @@ type providerReq struct {
 
 func (s *Server) AdminCreateProvider(c *gin.Context) {
 	var req providerReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Provider) == "" || strings.TrimSpace(req.DisplayName) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "供应商创建请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Provider) == "" || strings.TrimSpace(req.DisplayName) == "" {
 		Fail(c, 400, "供应商协议与显示名称不能为空")
 		return
 	}
@@ -705,12 +795,12 @@ func (s *Server) AdminCreateProvider(c *gin.Context) {
 	}
 	apiKey, err := encryptSecret(strings.TrimSpace(req.APIKey))
 	if err != nil {
-		Fail(c, 500, "密钥加密失败")
+		FailWithError(c, 500, "密钥加密失败", err)
 		return
 	}
 	secretKey, err := encryptSecret(strings.TrimSpace(req.SecretKey))
 	if err != nil {
-		Fail(c, 500, "密钥加密失败")
+		FailWithError(c, 500, "密钥加密失败", err)
 		return
 	}
 	row := models.ProviderConfig{
@@ -718,7 +808,7 @@ func (s *Server) AdminCreateProvider(c *gin.Context) {
 		APIKey: apiKey, SecretKey: secretKey, Enabled: req.Enabled, SortOrder: req.SortOrder,
 	}
 	if err := s.DB.Create(&row).Error; err != nil {
-		Fail(c, 500, "供应商创建失败")
+		FailWithError(c, 500, "供应商创建失败", err)
 		return
 	}
 	OK(c, gin.H{"id": row.ID, "saved": true})
@@ -727,12 +817,15 @@ func (s *Server) AdminCreateProvider(c *gin.Context) {
 func (s *Server) AdminUpdateProvider(c *gin.Context) {
 	var req providerReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "供应商保存请求参数格式错误")
 		return
 	}
 	var row models.ProviderConfig
-	if err := s.DB.First(&row, IDParam(c, "id")).Error; err != nil {
+	if err := s.DB.First(&row, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "供应商不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取供应商失败", err)
 		return
 	}
 	if req.Provider != "" {
@@ -752,7 +845,7 @@ func (s *Server) AdminUpdateProvider(c *gin.Context) {
 	if strings.TrimSpace(req.APIKey) != "" && !strings.HasPrefix(req.APIKey, "****") {
 		encrypted, err := encryptSecret(strings.TrimSpace(req.APIKey))
 		if err != nil {
-			Fail(c, 500, "密钥加密失败")
+			FailWithError(c, 500, "密钥加密失败", err)
 			return
 		}
 		row.APIKey = encrypted
@@ -760,13 +853,13 @@ func (s *Server) AdminUpdateProvider(c *gin.Context) {
 	if strings.TrimSpace(req.SecretKey) != "" && !strings.HasPrefix(req.SecretKey, "****") {
 		encrypted, err := encryptSecret(strings.TrimSpace(req.SecretKey))
 		if err != nil {
-			Fail(c, 500, "密钥加密失败")
+			FailWithError(c, 500, "密钥加密失败", err)
 			return
 		}
 		row.SecretKey = encrypted
 	}
 	if err := s.DB.Save(&row).Error; err != nil {
-		Fail(c, 500, "供应商保存失败")
+		FailWithError(c, 500, "供应商保存失败", err)
 		return
 	}
 	OK(c, gin.H{"saved": true})
@@ -774,6 +867,14 @@ func (s *Server) AdminUpdateProvider(c *gin.Context) {
 
 func (s *Server) AdminDeleteProvider(c *gin.Context) {
 	id := IDParam(c, "id")
+	var provider models.ProviderConfig
+	if err := s.DB.First(&provider, id).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+		Fail(c, 404, "供应商不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取供应商失败", err)
+		return
+	}
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("provider_id = ?", id).Delete(&models.ProviderModel{}).Error; err != nil {
 			return err
@@ -781,7 +882,7 @@ func (s *Server) AdminDeleteProvider(c *gin.Context) {
 		return tx.Delete(&models.ProviderConfig{}, id).Error
 	})
 	if err != nil {
-		Fail(c, 500, "供应商删除失败")
+		FailWithError(c, 500, "供应商删除失败", err)
 		return
 	}
 	OK(c, gin.H{"deleted": true})
@@ -803,13 +904,20 @@ type modelReq struct {
 
 func (s *Server) AdminCreateModel(c *gin.Context) {
 	var req modelReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ModelID) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "模型创建请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.ModelID) == "" {
 		Fail(c, 400, "模型 ID 不能为空")
 		return
 	}
 	var provider models.ProviderConfig
-	if err := s.DB.First(&provider, IDParam(c, "id")).Error; err != nil {
+	if err := s.DB.First(&provider, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "供应商不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取供应商失败", err)
 		return
 	}
 	req = normalizeModelReq(req)
@@ -821,7 +929,7 @@ func (s *Server) AdminCreateModel(c *gin.Context) {
 		SupportsVideoRef: req.SupportsVideoRef, MaxRefImages: req.MaxRefImages,
 	}
 	if err := s.DB.Create(&row).Error; err != nil {
-		Fail(c, 500, "模型创建失败")
+		FailWithError(c, 500, "模型创建失败", err)
 		return
 	}
 	OK(c, row)
@@ -830,12 +938,15 @@ func (s *Server) AdminCreateModel(c *gin.Context) {
 func (s *Server) AdminUpdateModel(c *gin.Context) {
 	var req modelReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "模型保存请求参数格式错误")
 		return
 	}
 	var row models.ProviderModel
-	if err := s.DB.Where("id = ? AND provider_id = ?", IDParam(c, "modelId"), IDParam(c, "id")).First(&row).Error; err != nil {
+	if err := s.DB.Where("id = ? AND provider_id = ?", IDParam(c, "modelId"), IDParam(c, "id")).First(&row).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "模型不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取模型失败", err)
 		return
 	}
 	req = normalizeModelReq(req)
@@ -847,7 +958,7 @@ func (s *Server) AdminUpdateModel(c *gin.Context) {
 	row.Credits480P, row.Credits720P, row.Credits1080P = req.Credits480P, req.Credits720P, req.Credits1080P
 	row.Enabled, row.SupportsVideoRef, row.MaxRefImages = req.Enabled, req.SupportsVideoRef, req.MaxRefImages
 	if err := s.DB.Save(&row).Error; err != nil {
-		Fail(c, 500, "模型保存失败")
+		FailWithError(c, 500, "模型保存失败", err)
 		return
 	}
 	OK(c, row)
@@ -855,6 +966,10 @@ func (s *Server) AdminUpdateModel(c *gin.Context) {
 
 func (s *Server) AdminDeleteModel(c *gin.Context) {
 	res := s.DB.Where("id = ? AND provider_id = ?", IDParam(c, "modelId"), IDParam(c, "id")).Delete(&models.ProviderModel{})
+	if res.Error != nil {
+		FailWithError(c, 500, "模型删除失败", res.Error)
+		return
+	}
 	if res.RowsAffected == 0 {
 		Fail(c, 404, "模型不存在")
 		return
@@ -864,8 +979,11 @@ func (s *Server) AdminDeleteModel(c *gin.Context) {
 
 func (s *Server) AdminTestProvider(c *gin.Context) {
 	var p models.ProviderConfig
-	if err := s.DB.First(&p, IDParam(c, "id")).Error; err != nil {
+	if err := s.DB.First(&p, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "供应商不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取供应商失败", err)
 		return
 	}
 	if p.APIKey == "" {
@@ -875,7 +993,7 @@ func (s *Server) AdminTestProvider(c *gin.Context) {
 	start := time.Now()
 	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodGet, strings.TrimRight(p.BaseURL, "/")+"/models", nil)
 	if err != nil {
-		Fail(c, 400, "Base URL 无效")
+		FailWithError(c, 400, "Base URL 无效", err)
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+decryptSecret(p.APIKey))
@@ -892,7 +1010,10 @@ func (s *Server) AdminTestProvider(c *gin.Context) {
 
 func (s *Server) AdminGetStorage(c *gin.Context) {
 	var list []models.StorageConfig
-	s.DB.Order("id asc").Find(&list)
+	if err := s.DB.Order("id asc").Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "存储配置加载失败", err)
+		return
+	}
 	out := make([]gin.H, 0, len(list))
 	for _, item := range list {
 		out = append(out, gin.H{
@@ -916,7 +1037,11 @@ func (s *Server) AdminUpdateStorage(c *gin.Context) {
 		PublicBaseURL string `json:"publicBaseUrl"`
 		Enabled       bool   `json:"enabled"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || (req.Provider != "oss" && req.Provider != "tos" && req.Provider != "cos") {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "存储配置请求参数格式错误")
+		return
+	}
+	if req.Provider != "oss" && req.Provider != "tos" && req.Provider != "cos" {
 		Fail(c, 400, "请选择 OSS / TOS / COS 存储引擎")
 		return
 	}
@@ -947,7 +1072,7 @@ func (s *Server) AdminUpdateStorage(c *gin.Context) {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		row.Provider = req.Provider
 	} else if err != nil {
-		Fail(c, http.StatusServiceUnavailable, "无法读取存储配置")
+		FailWithError(c, http.StatusServiceUnavailable, "无法读取存储配置", err)
 		return
 	}
 	if req.Enabled && (req.AccessKey == "" || (!storageSecretChanged(req.SecretKey, row.SecretKey) && row.SecretKey == "")) {
@@ -960,7 +1085,7 @@ func (s *Server) AdminUpdateStorage(c *gin.Context) {
 	if storageSecretChanged(req.SecretKey, row.SecretKey) {
 		encrypted, err := encryptSecret(strings.TrimSpace(req.SecretKey))
 		if err != nil {
-			Fail(c, 500, "存储密钥加密失败")
+			FailWithError(c, 500, "存储密钥加密失败", err)
 			return
 		}
 		row.SecretKey = encrypted
@@ -977,7 +1102,7 @@ func (s *Server) AdminUpdateStorage(c *gin.Context) {
 		return tx.Save(&row).Error
 	})
 	if err != nil {
-		Fail(c, 500, "存储配置保存失败")
+		FailWithError(c, 500, "存储配置保存失败", err)
 		return
 	}
 	OK(c, gin.H{"saved": true})
@@ -987,7 +1112,10 @@ func (s *Server) AdminTestStorage(c *gin.Context) {
 	var req struct {
 		Provider string `json:"provider"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		FailBind(c, err, "存储测试请求参数格式错误")
+		return
+	}
 	q := s.DB.Model(&models.StorageConfig{})
 	if req.Provider != "" {
 		q = q.Where("provider = ?", req.Provider)
@@ -995,8 +1123,11 @@ func (s *Server) AdminTestStorage(c *gin.Context) {
 		q = q.Where("enabled = ?", true)
 	}
 	var cfg models.StorageConfig
-	if err := q.First(&cfg).Error; err != nil {
+	if err := q.First(&cfg).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 400, "尚未配置对应存储引擎")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取存储配置失败", err)
 		return
 	}
 	secret := decryptSecret(cfg.SecretKey)
@@ -1026,13 +1157,22 @@ func (s *Server) AdminTestStorage(c *gin.Context) {
 
 func (s *Server) AdminGetTikhub(c *gin.Context) {
 	var row models.TikhubConfig
-	s.DB.First(&row)
+	if err := s.DB.First(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		FailWithError(c, http.StatusServiceUnavailable, "读取 TikHub 配置失败", err)
+		return
+	}
 	var platformPricing, heatWeights interface{}
 	if row.PlatformPricingJSON != "" {
-		_ = json.Unmarshal([]byte(row.PlatformPricingJSON), &platformPricing)
+		if err := json.Unmarshal([]byte(row.PlatformPricingJSON), &platformPricing); err != nil {
+			FailWithError(c, http.StatusInternalServerError, "TikHub 平台计价配置损坏", err)
+			return
+		}
 	}
 	if row.HeatWeightsJSON != "" {
-		_ = json.Unmarshal([]byte(row.HeatWeightsJSON), &heatWeights)
+		if err := json.Unmarshal([]byte(row.HeatWeightsJSON), &heatWeights); err != nil {
+			FailWithError(c, http.StatusInternalServerError, "TikHub 热度权重配置损坏", err)
+			return
+		}
 	}
 	OK(c, gin.H{
 		"id": row.ID, "baseUrl": row.BaseURL, "creditsPerPage": row.CreditsPerPage,
@@ -1055,7 +1195,7 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 		Enabled          bool               `json:"enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "TikHub 配置请求参数格式错误")
 		return
 	}
 	if strings.TrimSpace(req.BaseURL) == "" {
@@ -1084,7 +1224,7 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 	}
 	var row models.TikhubConfig
 	if err := s.DB.First(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		Fail(c, http.StatusServiceUnavailable, "无法读取 TikHub 配置")
+		FailWithError(c, http.StatusServiceUnavailable, "无法读取 TikHub 配置", err)
 		return
 	}
 	if req.Enabled && strings.TrimSpace(req.APIKey) == "" && row.APIKey == "" {
@@ -1099,21 +1239,29 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 	if strings.TrimSpace(req.APIKey) != "" && !strings.HasPrefix(req.APIKey, "****") && strings.TrimSpace(req.APIKey) != decryptSecret(row.APIKey) {
 		encrypted, err := encryptSecret(strings.TrimSpace(req.APIKey))
 		if err != nil {
-			Fail(c, 500, "TikHub 密钥加密失败")
+			FailWithError(c, 500, "TikHub 密钥加密失败", err)
 			return
 		}
 		row.APIKey = encrypted
 	}
 	if req.PlatformPricing != nil {
-		data, _ := json.Marshal(req.PlatformPricing)
+		data, err := json.Marshal(req.PlatformPricing)
+		if err != nil {
+			FailWithError(c, 400, "TikHub 平台计价配置无法序列化", err)
+			return
+		}
 		row.PlatformPricingJSON = string(data)
 	}
 	if req.HeatWeights != nil {
-		data, _ := json.Marshal(req.HeatWeights)
+		data, err := json.Marshal(req.HeatWeights)
+		if err != nil {
+			FailWithError(c, 400, "TikHub 热度权重配置无法序列化", err)
+			return
+		}
 		row.HeatWeightsJSON = string(data)
 	}
 	if err := s.DB.Save(&row).Error; err != nil {
-		Fail(c, 500, "TikHub 配置保存失败")
+		FailWithError(c, 500, "TikHub 配置保存失败", err)
 		return
 	}
 	OK(c, gin.H{"saved": true})
@@ -1121,7 +1269,10 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 
 func (s *Server) AdminTestTikhub(c *gin.Context) {
 	var row models.TikhubConfig
-	s.DB.First(&row)
+	if err := s.DB.First(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		FailWithError(c, http.StatusServiceUnavailable, "读取 TikHub 配置失败", err)
+		return
+	}
 	if row.BaseURL == "" {
 		OK(c, gin.H{"ok": false, "message": "尚未配置 TikHub Base URL"})
 		return
@@ -1149,12 +1300,19 @@ func (s *Server) AdminListJobs(c *gin.Context) {
 		q = q.Where("owner_user_id = ?", userID)
 	}
 	var list []models.StudioJob
-	q.Order("id desc").Limit(200).Find(&list)
+	if err := q.Order("id desc").Limit(200).Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "任务列表加载失败", err)
+		return
+	}
 	ids := make([]uint, 0, len(list))
 	for _, job := range list {
 		ids = append(ids, job.OwnerUserID)
 	}
-	users := userBriefMap(s, ids)
+	users, err := userBriefMap(s, ids)
+	if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "任务用户信息加载失败", err)
+		return
+	}
 	out := make([]gin.H, 0, len(list))
 	for _, job := range list {
 		out = append(out, gin.H{"job": job, "user": users[job.OwnerUserID]})
@@ -1162,10 +1320,48 @@ func (s *Server) AdminListJobs(c *gin.Context) {
 	OK(c, out)
 }
 
+func (s *Server) AdminGetJobOutputs(c *gin.Context) {
+	var job models.StudioJob
+	if err := s.DB.First(&job, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+		Fail(c, 404, "任务不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取任务失败", err)
+		return
+	}
+
+	var assets []models.Asset
+	if err := s.DB.Where("job_id = ? AND owner_user_id = ?", job.ID, job.OwnerUserID).
+		Order("id asc").Find(&assets).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取任务产物失败", err)
+		return
+	}
+	s.resolveAssetURLs(assets)
+
+	var params map[string]interface{}
+	if strings.TrimSpace(job.ParamsJSON) != "" {
+		if err := json.Unmarshal([]byte(job.ParamsJSON), &params); err != nil {
+			FailWithError(c, http.StatusInternalServerError, "任务结果数据损坏", err)
+			return
+		}
+	}
+	users, err := userBriefMap(s, []uint{job.OwnerUserID})
+	if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "任务用户信息加载失败", err)
+		return
+	}
+	OK(c, gin.H{
+		"job": job, "assets": assets, "params": params, "user": users[job.OwnerUserID],
+	})
+}
+
 func (s *Server) AdminCancelJob(c *gin.Context) {
 	var job models.StudioJob
-	if err := s.DB.First(&job, IDParam(c, "id")).Error; err != nil {
+	if err := s.DB.First(&job, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "任务不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取任务失败", err)
 		return
 	}
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
@@ -1191,7 +1387,11 @@ func (s *Server) AdminCancelJob(c *gin.Context) {
 		}).Error
 	})
 	if err != nil {
-		Fail(c, 400, "取消任务失败："+err.Error())
+		if err.Error() == "该任务已结束，无法取消" || err.Error() == "任务状态已变化，无法取消" {
+			Fail(c, 400, err.Error())
+		} else {
+			FailWithError(c, 500, "取消任务失败", err)
+		}
 		return
 	}
 	OK(c, gin.H{"cancelled": true})
@@ -1211,14 +1411,24 @@ func (s *Server) AdminListLedger(c *gin.Context) {
 		q = q.Where("user_id = ?", userID)
 	}
 	var total int64
-	q.Count(&total)
+	if err := q.Count(&total).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "积分流水总数加载失败", err)
+		return
+	}
 	var list []models.CreditTransaction
-	q.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list)
+	if err := q.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "积分流水加载失败", err)
+		return
+	}
 	ids := make([]uint, 0, len(list))
 	for _, tx := range list {
 		ids = append(ids, tx.UserID)
 	}
-	users := userBriefMap(s, ids)
+	users, err := userBriefMap(s, ids)
+	if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "积分流水用户信息加载失败", err)
+		return
+	}
 	out := make([]gin.H, 0, len(list))
 	for _, tx := range list {
 		out = append(out, gin.H{"transaction": tx, "user": users[tx.UserID]})
@@ -1281,10 +1491,10 @@ func randomPassword(n int) string {
 	return string(b)
 }
 
-func userBriefMap(s *Server, ids []uint) map[uint]gin.H {
+func userBriefMap(s *Server, ids []uint) (map[uint]gin.H, error) {
 	out := make(map[uint]gin.H)
 	if len(ids) == 0 {
-		return out
+		return out, nil
 	}
 	unique := make([]uint, 0, len(ids))
 	seen := map[uint]bool{}
@@ -1295,11 +1505,13 @@ func userBriefMap(s *Server, ids []uint) map[uint]gin.H {
 		}
 	}
 	var users []models.User
-	s.DB.Where("id IN ?", unique).Find(&users)
+	if err := s.DB.Where("id IN ?", unique).Find(&users).Error; err != nil {
+		return nil, err
+	}
 	for _, u := range users {
 		out[u.ID] = gin.H{"id": u.ID, "phone": u.Phone, "nickname": u.Nickname, "role": u.Role, "status": u.Status, "credits": u.Credits}
 	}
-	return out
+	return out, nil
 }
 
 func orderUserIDs(list []models.PaymentOrder) []uint {

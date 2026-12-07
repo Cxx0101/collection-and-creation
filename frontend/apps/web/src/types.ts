@@ -206,9 +206,16 @@ export type UserProvider = {
   baseUrl: string
   models: string
   capability: string
+  modelConfigs: UserProviderModel[]
   enabled: boolean
   hasApiKey: boolean
   hasSecretKey: boolean
+}
+
+export type UserProviderModel = {
+  modelId: string
+  displayName: string
+  capability: string
 }
 
 export type RemoteModelOption = {

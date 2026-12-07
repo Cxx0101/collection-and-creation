@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"sparkstudio/backend/internal/egress"
 	"sparkstudio/backend/internal/models"
@@ -41,8 +42,11 @@ func (e *remoteModelsError) Error() string { return e.message }
 
 func (s *Server) AdminListRemoteModels(c *gin.Context) {
 	var provider models.ProviderConfig
-	if err := s.DB.First(&provider, IDParam(c, "id")).Error; err != nil {
+	if err := s.DB.First(&provider, IDParam(c, "id")).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "供应商不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取供应商失败", err)
 		return
 	}
 	apiKey := strings.TrimSpace(decryptSecret(provider.APIKey))
@@ -75,7 +79,7 @@ func fetchRemoteModels(ctx context.Context, provider models.ProviderConfig, apiK
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, remoteModelsMaxBytes+1))
 	if err != nil {
-		return nil, &remoteModelsError{status: http.StatusBadGateway, message: "读取供应商模型列表失败"}
+		return nil, &remoteModelsError{status: http.StatusBadGateway, message: "读取供应商模型列表失败：" + err.Error()}
 	}
 	if len(body) > remoteModelsMaxBytes {
 		return nil, &remoteModelsError{status: http.StatusBadGateway, message: "供应商返回的模型列表过大，已停止处理"}
@@ -100,7 +104,7 @@ func writeRemoteModelsError(c *gin.Context, err error) {
 		Fail(c, remoteErr.status, remoteErr.message)
 		return
 	}
-	Fail(c, http.StatusInternalServerError, "拉取模型列表失败")
+	FailWithError(c, http.StatusInternalServerError, "拉取模型列表失败", err)
 }
 
 func newRemoteModelsRequest(ctx context.Context, provider models.ProviderConfig, apiKey string) (*http.Request, string, error) {

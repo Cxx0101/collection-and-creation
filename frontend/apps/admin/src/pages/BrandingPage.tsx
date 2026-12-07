@@ -173,7 +173,7 @@ export default function BrandingPage() {
                 }}
                 aria-invalid={Boolean(nameError)}
                 aria-describedby={nameError ? 'branding-name-error' : 'branding-name-hint'}
-                placeholder="例如：星芒创作 SparkStudio"
+                placeholder="例如：SparkStudio"
               />
               {nameError ? <span className="branding-field-error" id="branding-name-error">{nameError}</span> : (
                 <span className="help-text" id="branding-name-hint">最多 64 个字符。</span>

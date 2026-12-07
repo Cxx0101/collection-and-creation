@@ -44,6 +44,21 @@ func TestPlanCloneVideoWindowsSplitsLongTimeline(t *testing.T) {
 	}
 }
 
+func TestCloneCutsMatchIgnoresStoryboardSegmentsInsideOneShot(t *testing.T) {
+	planned := []cloneSceneInput{
+		{Index: 1, Start: 0, End: 5},
+		{Index: 2, Start: 5, End: 10, ContinuesShot: true},
+		{Index: 3, Start: 10, End: 15, ContinuesShot: true},
+	}
+	detected := []cloneClipRange{{Start: 0, End: 15}}
+	if !cloneCutsMatch(planned, detected) {
+		t.Fatal("storyboard segments without a real cut must match one detected shot")
+	}
+	if cloneCutsMatch(planned, []cloneClipRange{{Start: 0, End: 5}, {Start: 5, End: 15}}) {
+		t.Fatal("a new real cut must still be reported")
+	}
+}
+
 func TestComposeCloneVideoPromptMentionsProductAndShot(t *testing.T) {
 	prompt := composeCloneVideoPrompt(
 		"冰感防晒衣", "轻薄凉感", "原片节奏",

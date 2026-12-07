@@ -46,7 +46,7 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<20)
 	var req studioJobReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "创作任务请求参数格式错误")
 		return
 	}
 	if err := validateStudioMaskRequest(c, &req); err != nil {
@@ -96,15 +96,11 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 		return
 	}
 	modelLabel := req.ModelLabel
-	if modelSource == "platform" && model != nil {
-		if modelLabel == "" {
-			modelLabel = model.DisplayName
-		}
-	} else if custom != nil {
+	if modelLabel == "" {
+		modelLabel = model.DisplayName
+	}
+	if custom != nil {
 		modelSource = "custom"
-		if modelLabel == "" {
-			modelLabel = custom.DisplayName + " · " + custom.Models
-		}
 	}
 	estimated := studioGenerationCredits(model, req.Tool, studioResolution(req.Params), req.Count, req.Duration)
 	if u.Credits < estimated {
@@ -130,8 +126,15 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 		mapping, _ := rawReferences[0].(map[string]interface{})
 		assetID, _ := strconv.ParseUint(firstText(mapping["id"], mapping["assetId"]), 10, 64)
 		var source models.Asset
-		if assetID == 0 || s.DB.Where("id = ? AND owner_user_id = ? AND kind = ?", assetID, u.ID, "image").First(&source).Error != nil {
+		if assetID == 0 {
 			Fail(c, 400, "请先从个人资产库选择一张原图")
+			return
+		}
+		if err := s.DB.Where("id = ? AND owner_user_id = ? AND kind = ?", assetID, u.ID, "image").First(&source).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			Fail(c, 400, "请先从个人资产库选择一张原图")
+			return
+		} else if err != nil {
+			FailWithError(c, http.StatusServiceUnavailable, "读取原图资产失败", err)
 			return
 		}
 		if !ai.ProtocolSupportsMask(protocol) {
@@ -140,18 +143,18 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 		}
 		reader, err := s.openObject(c.Request.Context(), source.ObjectKey)
 		if err != nil {
-			Fail(c, 400, "原图不可读取，请重新上传")
+			FailWithError(c, 400, "原图不可读取，请重新上传", err)
 			return
 		}
 		data, err := io.ReadAll(io.LimitReader(reader, 20<<20+1))
 		_ = reader.Close()
 		if err != nil || len(data) == 0 || len(data) > 20<<20 {
-			Fail(c, 400, "原图不可用或超过 20 MB")
+			FailWithError(c, 400, "原图不可用或超过 20 MB", err)
 			return
 		}
 		sourceImage, _, err := image.Decode(bytes.NewReader(data))
 		if err != nil {
-			Fail(c, 400, "局部处理暂支持 JPG 或 PNG 原图")
+			FailWithError(c, 400, "局部处理暂支持 JPG 或 PNG 原图", err)
 			return
 		}
 		if _, err := s.prepareStudioMask(c.Request.Context(), u.ID, paramsCopy, sourceImage); err != nil {
@@ -161,7 +164,11 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 		paramsCopy["sourceWidth"] = sourceImage.Bounds().Dx()
 		paramsCopy["sourceHeight"] = sourceImage.Bounds().Dy()
 	}
-	paramsJSON, _ := json.Marshal(paramsCopy)
+	paramsJSON, err := json.Marshal(paramsCopy)
+	if err != nil {
+		FailWithError(c, 500, "创作参数序列化失败", err)
+		return
+	}
 	toolName := req.ToolName
 	if toolName == "" {
 		toolName = toolDisplayNames[req.Tool]
@@ -177,7 +184,7 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 		job.ProviderID = model.ProviderID
 	}
 	if custom != nil {
-		job.ModelID = customModelName(req.ModelID, custom.Models)
+		job.ModelID = model.ModelID
 		job.UserProviderID = custom.ID
 		job.ModelSource = "custom"
 	}
@@ -197,14 +204,20 @@ func (s *Server) CreateStudioJob(c *gin.Context) {
 		if errors.Is(err, errInsufficientCredits) {
 			Fail(c, 400, "可用积分不足")
 		} else {
-			Fail(c, 500, "创作任务创建失败："+err.Error())
+			FailWithError(c, 500, "创作任务创建失败", err)
 		}
 		return
 	}
 
-	s.DB.First(&job, job.ID)
+	if err := s.DB.First(&job, job.ID).Error; err != nil {
+		FailWithError(c, 500, "任务已创建，但读取任务详情失败", err)
+		return
+	}
 	var user models.User
-	s.DB.First(&user, u.ID)
+	if err := s.DB.First(&user, u.ID).Error; err != nil {
+		FailWithError(c, 500, "任务已创建，但读取积分余额失败", err)
+		return
+	}
 	OK(c, gin.H{"job": job, "user": user})
 }
 
@@ -224,7 +237,10 @@ func (s *Server) ListStudioJobs(c *gin.Context) {
 		q = q.Where("status = ?", v)
 	}
 	var list []models.StudioJob
-	q.Order("id desc").Limit(80).Find(&list)
+	if err := q.Order("id desc").Limit(80).Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "创作任务列表加载失败", err)
+		return
+	}
 	OK(c, list)
 }
 
@@ -240,22 +256,31 @@ func canDeleteStudioJob(status string) bool {
 func (s *Server) GetStudioJob(c *gin.Context) {
 	u := CurrentUser(c)
 	var job models.StudioJob
-	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&job).Error; err != nil {
+	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&job).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "任务不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取创作任务失败", err)
 		return
 	}
 	var assets []models.Asset
-	s.DB.Where("job_id = ? AND owner_user_id = ?", job.ID, u.ID).Order("id asc").Find(&assets)
+	if err := s.DB.Where("job_id = ? AND owner_user_id = ?", job.ID, u.ID).Order("id asc").Find(&assets).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取创作产物失败", err)
+		return
+	}
 	s.resolveAssetURLs(assets)
 	var params map[string]interface{}
 	if job.ParamsJSON != "" {
-		_ = json.Unmarshal([]byte(job.ParamsJSON), &params)
+		if err := json.Unmarshal([]byte(job.ParamsJSON), &params); err != nil {
+			FailWithError(c, http.StatusInternalServerError, "创作任务参数数据损坏", err)
+			return
+		}
 	}
 	result := gin.H{"job": job, "assets": assets, "params": params}
 	if c.Query("includeReferences") == "1" {
 		references, err := s.studioJobReuseReferences(u.ID, params)
 		if err != nil {
-			Fail(c, 500, "读取原任务参考素材失败")
+			FailWithError(c, 500, "读取原任务参考素材失败", err)
 			return
 		}
 		result["references"] = references
@@ -304,8 +329,11 @@ func (s *Server) studioJobReuseReferences(ownerID uint, params map[string]interf
 func (s *Server) DeleteStudioJob(c *gin.Context) {
 	u := CurrentUser(c)
 	var job models.StudioJob
-	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&job).Error; err != nil {
+	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&job).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "任务不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取创作任务失败", err)
 		return
 	}
 	if !canDeleteStudioJob(job.Status) {
@@ -316,7 +344,7 @@ func (s *Server) DeleteStudioJob(c *gin.Context) {
 	if err := s.DB.Model(&models.WorkflowRun{}).
 		Where("owner_user_id = ? AND status IN ? AND (studio_job_id = ? OR analysis_job_id = ?)",
 			u.ID, []string{"queued", "running"}, job.ID, job.ID).Count(&activeWorkflows).Error; err != nil {
-		Fail(c, 500, "核对流水线状态失败")
+		FailWithError(c, 500, "核对流水线状态失败", err)
 		return
 	}
 	if activeWorkflows > 0 {
@@ -328,7 +356,7 @@ func (s *Server) DeleteStudioJob(c *gin.Context) {
 		job.ID, u.ID, []string{"succeeded", "failed", "cancelled"},
 	).Delete(&models.StudioJob{})
 	if result.Error != nil {
-		Fail(c, 500, "任务删除失败")
+		FailWithError(c, 500, "任务删除失败", result.Error)
 		return
 	}
 	if result.RowsAffected == 0 {
@@ -338,33 +366,26 @@ func (s *Server) DeleteStudioJob(c *gin.Context) {
 	OK(c, gin.H{"deleted": true})
 }
 
+func studioToolCapability(tool string) string {
+	switch tool {
+	case "video", "product", "clone_video":
+		return "video"
+	case "article":
+		return "understanding"
+	default:
+		return "image"
+	}
+}
+
 func (s *Server) resolveStudioModel(userID uint, source, modelID, tool string) (*models.ProviderModel, *models.UserProviderConfig, string, error) {
-	capability := "image"
-	if tool == "video" || tool == "product" || tool == "clone_video" {
-		capability = "video"
-	}
-	if tool == "article" {
-		capability = "understanding"
-	}
+	capability := studioToolCapability(tool)
 	if source == "custom" || strings.HasPrefix(modelID, "custom:") {
-		rest := strings.TrimPrefix(modelID, "custom:")
-		idText, _, _ := strings.Cut(rest, ":")
-		id, _ := strconv.ParseUint(idText, 10, 64)
-		var p models.UserProviderConfig
-		q := s.DB.Where("owner_user_id = ? AND enabled = ?", userID, true)
-		if id > 0 {
-			q = q.Where("id = ?", id)
-		}
-		if err := q.First(&p).Error; err != nil {
-			return nil, nil, "", errors.New("未找到可用的自有模型配置")
-		}
-		if p.Capability != capability {
-			return nil, nil, "", errors.New("自有模型能力与当前创作区不匹配")
-		}
-		return nil, &p, p.Provider, nil
+		return s.resolveUserProviderModel(userID, modelID, capability)
 	}
 	var providers []models.ProviderConfig
-	s.DB.Preload("Models").Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&providers)
+	if err := s.DB.Preload("Models").Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&providers).Error; err != nil {
+		return nil, nil, "", fmt.Errorf("读取平台模型配置失败：%w", err)
+	}
 	var fallback *models.ProviderModel
 	var fallbackProtocol string
 	preferredModelID := ""
@@ -412,19 +433,6 @@ func (s *Server) resolveStudioModel(userID uint, source, modelID, tool string) (
 		return fallback, nil, fallbackProtocol, nil
 	}
 	return nil, nil, "", errors.New("后台尚未配置适用于该能力的平台模型")
-}
-
-func customModelName(value, modelsCSV string) string {
-	rest := strings.TrimPrefix(value, "custom:")
-	if _, modelName, ok := strings.Cut(rest, ":"); ok && strings.TrimSpace(modelName) != "" {
-		return strings.TrimSpace(modelName)
-	}
-	for _, item := range strings.Split(modelsCSV, ",") {
-		if model := strings.TrimSpace(item); model != "" {
-			return model
-		}
-	}
-	return strings.TrimSpace(modelsCSV)
 }
 
 func jobBizType(tool string) string {

@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -35,7 +36,7 @@ func (s *Server) Register(c *gin.Context) {
 	}
 	var req registerReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "注册请求参数格式错误")
 		return
 	}
 	req.Phone = strings.TrimSpace(req.Phone)
@@ -58,7 +59,7 @@ func (s *Server) Register(c *gin.Context) {
 	}
 	var exists int64
 	if err := s.DB.Model(&models.User{}).Where("phone = ?", req.Phone).Count(&exists).Error; err != nil {
-		Fail(c, 503, "注册服务暂不可用，请稍后重试")
+		FailWithError(c, 503, "注册服务暂不可用", err)
 		return
 	}
 	if exists > 0 {
@@ -66,14 +67,19 @@ func (s *Server) Register(c *gin.Context) {
 		return
 	}
 	if s.SettingBool("registration.smsRequired", false) {
-		if !s.consumeCode(req.Phone, "register", req.Code) {
+		valid, err := s.consumeCode(req.Phone, "register", req.Code)
+		if err != nil {
+			FailWithError(c, 503, "验证码校验失败", err)
+			return
+		}
+		if !valid {
 			Fail(c, 400, "短信验证码错误或已过期")
 			return
 		}
 	}
 	hash, err := auth.HashPassword(req.Password)
 	if err != nil {
-		Fail(c, 500, "密码加密失败")
+		FailWithError(c, 500, "密码加密失败", err)
 		return
 	}
 	if nickname == "" {
@@ -90,12 +96,12 @@ func (s *Server) Register(c *gin.Context) {
 		}
 		return nil
 	}); err != nil {
-		Fail(c, 500, "注册失败，请稍后重试")
+		FailWithError(c, 500, "注册失败", err)
 		return
 	}
 	token, err := auth.IssueToken(u.ID, u.Role, u.TokenVersion)
 	if err != nil {
-		Fail(c, 500, "登录凭证生成失败")
+		FailWithError(c, 500, "登录凭证生成失败", err)
 		return
 	}
 	OK(c, gin.H{"token": token, "user": accountUser(u)})
@@ -109,7 +115,7 @@ type loginReq struct {
 func (s *Server) Login(c *gin.Context) {
 	var req loginReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "登录请求参数格式错误")
 		return
 	}
 	var u models.User
@@ -117,7 +123,7 @@ func (s *Server) Login(c *gin.Context) {
 		Fail(c, 401, "手机号或密码错误")
 		return
 	} else if err != nil {
-		Fail(c, 503, "登录服务暂不可用，请稍后重试")
+		FailWithError(c, 503, "登录服务暂不可用", err)
 		return
 	}
 	if !auth.CheckPassword(u.PasswordHash, req.Password) {
@@ -133,7 +139,7 @@ func (s *Server) Login(c *gin.Context) {
 	s.DB.Model(&u).Update("last_login_at", now)
 	token, err := auth.IssueToken(u.ID, u.Role, u.TokenVersion)
 	if err != nil {
-		Fail(c, 500, "登录失败")
+		FailWithError(c, 500, "登录凭证生成失败", err)
 		return
 	}
 	OK(c, gin.H{"token": token, "user": accountUser(u)})
@@ -146,10 +152,15 @@ type sendCodeReq struct {
 
 func (s *Server) SendCode(c *gin.Context) {
 	var req sendCodeReq
-	if err := c.ShouldBindJSON(&req); err != nil || !phoneRe.MatchString(req.Phone) {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "验证码请求参数格式错误")
+		return
+	}
+	if !phoneRe.MatchString(strings.TrimSpace(req.Phone)) {
 		Fail(c, 400, "请输入正确的手机号")
 		return
 	}
+	req.Phone = strings.TrimSpace(req.Phone)
 	if req.Scene == "" {
 		req.Scene = "register"
 	}
@@ -172,18 +183,18 @@ func (s *Server) SendCode(c *gin.Context) {
 		Fail(c, 429, "验证码发送过于频繁，请 60 秒后重试")
 		return
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		Fail(c, 503, "无法发送验证码，请稍后重试")
+		FailWithError(c, 503, "无法发送验证码", err)
 		return
 	}
 	code, err := newSmsCode()
 	if err != nil {
-		Fail(c, 500, "验证码生成失败")
+		FailWithError(c, 500, "验证码生成失败", err)
 		return
 	}
 	sum := sha256.Sum256([]byte(code))
 	rec := models.SmsCode{Phone: req.Phone, Scene: req.Scene, CodeHash: fmt.Sprintf("%x", sum), ExpiresAt: time.Now().Add(5 * time.Minute)}
 	if err := s.DB.Create(&rec).Error; err != nil {
-		Fail(c, 500, "验证码保存失败")
+		FailWithError(c, 500, "验证码保存失败", err)
 		return
 	}
 	if smsRequired {
@@ -205,10 +216,10 @@ func (s *Server) SendCode(c *gin.Context) {
 	OK(c, resp)
 }
 
-func (s *Server) consumeCode(phone, scene, code string) bool {
+func (s *Server) consumeCode(phone, scene, code string) (bool, error) {
 	code = strings.TrimSpace(code)
 	if len(code) != 6 {
-		return false
+		return false, nil
 	}
 	sum := sha256.Sum256([]byte(code))
 	hash := fmt.Sprintf("%x", sum)
@@ -233,7 +244,10 @@ func (s *Server) consumeCode(phone, scene, code string) bool {
 		valid = true
 		return tx.Model(&rec).Update("used_at", now).Error
 	})
-	return err == nil && valid
+	if err != nil {
+		return false, err
+	}
+	return valid, nil
 }
 
 func (s *Server) Me(c *gin.Context) {
@@ -247,15 +261,18 @@ type updateMeReq struct {
 
 func (s *Server) UpdateMe(c *gin.Context) {
 	var req updateMeReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Nickname) == "" ||
-		utf8.RuneCountInString(strings.TrimSpace(req.Nickname)) > 64 {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "个人资料请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Nickname) == "" || utf8.RuneCountInString(strings.TrimSpace(req.Nickname)) > 64 {
 		Fail(c, 400, "昵称长度应为 1–64 个字符")
 		return
 	}
 	u := CurrentUser(c)
 	u.Nickname = strings.TrimSpace(req.Nickname)
 	if err := s.DB.Model(u).Update("nickname", u.Nickname).Error; err != nil {
-		Fail(c, 500, "昵称保存失败")
+		FailWithError(c, 500, "昵称保存失败", err)
 		return
 	}
 	OK(c, accountUser(*u))
@@ -269,7 +286,7 @@ type changePwdReq struct {
 func (s *Server) ChangePassword(c *gin.Context) {
 	var req changePwdReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "密码修改请求参数格式错误")
 		return
 	}
 	u := CurrentUser(c)
@@ -283,13 +300,13 @@ func (s *Server) ChangePassword(c *gin.Context) {
 	}
 	hash, err := auth.HashPassword(req.NewPassword)
 	if err != nil {
-		Fail(c, 400, "新密码无法保存，请检查长度")
+		FailWithError(c, 400, "新密码无法保存，请检查长度", err)
 		return
 	}
 	result := s.DB.Model(u).Where("id = ? AND token_version = ?", u.ID, u.TokenVersion).
 		Updates(map[string]interface{}{"password_hash": hash, "token_version": gorm.Expr("token_version + 1")})
 	if result.Error != nil {
-		Fail(c, 500, "密码保存失败")
+		FailWithError(c, 500, "密码保存失败", result.Error)
 		return
 	}
 	if result.RowsAffected != 1 {
@@ -298,7 +315,7 @@ func (s *Server) ChangePassword(c *gin.Context) {
 	}
 	token, err := auth.IssueToken(u.ID, u.Role, u.TokenVersion+1)
 	if err != nil {
-		Fail(c, 500, "密码已修改，请重新登录")
+		FailWithError(c, 500, "密码已修改，但登录凭证生成失败，请重新登录", err)
 		return
 	}
 	OK(c, gin.H{"token": token})
@@ -307,12 +324,24 @@ func (s *Server) ChangePassword(c *gin.Context) {
 func (s *Server) MeSummary(c *gin.Context) {
 	u := CurrentUser(c)
 	var assets, products, jobs, unread int64
-	s.DB.Model(&models.Asset{}).Where("owner_user_id = ?", u.ID).Count(&assets)
-	s.DB.Model(&models.Product{}).Where("owner_user_id = ?", u.ID).Count(&products)
-	s.DB.Model(&models.StudioJob{}).Where("owner_user_id = ?", u.ID).Count(&jobs)
-	s.DB.Model(&models.StudioJob{}).
+	if err := s.DB.Model(&models.Asset{}).Where("owner_user_id = ?", u.ID).Count(&assets).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "资产数量加载失败", err)
+		return
+	}
+	if err := s.DB.Model(&models.Product{}).Where("owner_user_id = ?", u.ID).Count(&products).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "商品数量加载失败", err)
+		return
+	}
+	if err := s.DB.Model(&models.StudioJob{}).Where("owner_user_id = ?", u.ID).Count(&jobs).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "任务数量加载失败", err)
+		return
+	}
+	if err := s.DB.Model(&models.StudioJob{}).
 		Where("owner_user_id = ? AND status IN ?", u.ID, []string{"queued", "running", "waiting_for_user"}).
-		Count(&unread)
+		Count(&unread).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "进行中任务数量加载失败", err)
+		return
+	}
 	OK(c, gin.H{"user": accountUser(*u), "assets": assets, "products": products, "jobs": jobs, "activeTasks": unread})
 }
 

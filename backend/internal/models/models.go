@@ -130,18 +130,25 @@ type ProviderModel struct {
 }
 
 type UserProviderConfig struct {
-	ID          uint      `gorm:"primaryKey" json:"id"`
-	OwnerUserID uint      `gorm:"index" json:"ownerUserId"`
-	Provider    string    `gorm:"size:32" json:"provider"`
-	DisplayName string    `gorm:"size:64" json:"displayName"`
-	BaseURL     string    `gorm:"size:255" json:"baseUrl"`
-	APIKey      string    `gorm:"type:text" json:"-"`
-	SecretKey   string    `gorm:"type:text" json:"-"`
-	Models      string    `gorm:"type:text" json:"models"`
-	Capability  string    `gorm:"size:24" json:"capability"`
-	Enabled     bool      `gorm:"default:true" json:"enabled"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	ID               uint      `gorm:"primaryKey" json:"id"`
+	OwnerUserID      uint      `gorm:"index" json:"ownerUserId"`
+	Provider         string    `gorm:"size:32" json:"provider"`
+	DisplayName      string    `gorm:"size:64" json:"displayName"`
+	BaseURL          string    `gorm:"size:255" json:"baseUrl"`
+	APIKey           string    `gorm:"type:text" json:"-"`
+	SecretKey        string    `gorm:"type:text" json:"-"`
+	Models           string    `gorm:"type:text" json:"models"`
+	Capability       string    `gorm:"size:24" json:"capability"`
+	ModelConfigsJSON string    `gorm:"type:mediumtext" json:"-"`
+	Enabled          bool      `gorm:"default:true" json:"enabled"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+}
+
+type UserProviderModel struct {
+	ModelID     string `json:"modelId"`
+	DisplayName string `json:"displayName"`
+	Capability  string `json:"capability"`
 }
 
 type StorageConfig struct {
@@ -197,7 +204,7 @@ type Product struct {
 	ID          uint           `gorm:"primaryKey" json:"id"`
 	OwnerUserID uint           `gorm:"index" json:"ownerUserId"`
 	Name        string         `gorm:"size:128" json:"name"`
-	Description string         `gorm:"size:255" json:"description"`
+	Description string         `gorm:"type:text" json:"description"`
 	Seed        int            `json:"seed"`
 	Images      []ProductImage `gorm:"foreignKey:ProductID" json:"images"`
 	CreatedAt   time.Time      `json:"createdAt"`

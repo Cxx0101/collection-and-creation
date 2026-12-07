@@ -50,7 +50,7 @@ func (s *Server) AuthRequired() gin.HandlerFunc {
 			Fail(c, http.StatusUnauthorized, "账号不存在")
 			return
 		} else if err != nil {
-			Fail(c, http.StatusServiceUnavailable, "暂时无法验证登录状态，请稍后重试")
+			FailWithError(c, http.StatusServiceUnavailable, "暂时无法验证登录状态", err)
 			return
 		}
 		if u.Status != "active" || u.TokenVersion != claims.TokenVersion {

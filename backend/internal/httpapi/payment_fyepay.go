@@ -219,7 +219,7 @@ func (s *Server) createFyepayPayment(ctx context.Context, order *models.PaymentO
 	if err != nil {
 		return err
 	}
-	body := strings.NewReplacer("\r", " ", "\n", " ").Replace("星芒创作积分-" + order.PackageName)
+	body := strings.NewReplacer("\r", " ", "\n", " ").Replace("积分-" + order.PackageName)
 	body = truncateRunes(body, 80)
 	result, err := s.fyepayRequest(ctx, "unified", map[string]string{
 		"thirdOrderNo": order.OrderNo,

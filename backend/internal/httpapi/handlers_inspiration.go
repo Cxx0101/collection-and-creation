@@ -102,7 +102,7 @@ func (s *Server) ListPublicInspirations(c *gin.Context) {
 	var rows []models.Inspiration
 	err := query.Omit("Prompt").Order("published_at desc, id desc").Offset((page - 1) * inspirationPageSize).Limit(inspirationPageSize + 1).Find(&rows).Error
 	if err != nil {
-		Fail(c, http.StatusInternalServerError, "灵感列表加载失败")
+		FailWithError(c, http.StatusInternalServerError, "灵感列表加载失败", err)
 		return
 	}
 	hasMore := len(rows) > inspirationPageSize
@@ -115,7 +115,7 @@ func (s *Server) ListPublicInspirations(c *gin.Context) {
 	}
 	categories := make([]string, 0)
 	if err := published.Where("category <> ''").Distinct("category").Order("category").Pluck("category", &categories).Error; err != nil {
-		Fail(c, http.StatusInternalServerError, "灵感分类加载失败")
+		FailWithError(c, http.StatusInternalServerError, "灵感分类加载失败", err)
 		return
 	}
 	c.Header("Cache-Control", "no-store")
@@ -136,7 +136,7 @@ func (s *Server) inspirationByID(c *gin.Context, id uint, publishedOnly bool) (m
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			Fail(c, http.StatusNotFound, "灵感作品不存在或已下架")
 		} else {
-			Fail(c, http.StatusInternalServerError, "灵感作品读取失败")
+			FailWithError(c, http.StatusInternalServerError, "灵感作品读取失败", err)
 		}
 		return row, false
 	}
@@ -192,13 +192,13 @@ func (s *Server) PublicInspirationMedia(c *gin.Context) {
 		ctx := c.Request.Context()
 		engine, err := s.storageEngineWithLocalDir(s.inspirationLocalDir())
 		if err != nil {
-			Fail(c, http.StatusServiceUnavailable, "作品媒体暂时不可用")
+			FailWithError(c, http.StatusServiceUnavailable, "作品媒体暂时不可用", err)
 			return
 		}
 		if engine.Provider() != "local" {
 			signed, err := engine.SignedURL(ctx, media.Key, 5*time.Minute)
 			if err != nil {
-				Fail(c, http.StatusServiceUnavailable, "作品媒体暂时不可用")
+				FailWithError(c, http.StatusServiceUnavailable, "作品媒体暂时不可用", err)
 				return
 			}
 			c.Redirect(http.StatusTemporaryRedirect, signed)
@@ -206,12 +206,13 @@ func (s *Server) PublicInspirationMedia(c *gin.Context) {
 		}
 		reader, err := engine.Open(ctx, media.Key)
 		if err != nil {
-			break
+			FailWithError(c, http.StatusServiceUnavailable, "作品媒体读取失败", err)
+			return
 		}
 		defer reader.Close()
 		content, ok := reader.(io.ReadSeeker)
 		if !ok {
-			Fail(c, http.StatusServiceUnavailable, "作品媒体暂时不可用")
+			Fail(c, http.StatusServiceUnavailable, "作品媒体不支持分段读取")
 			return
 		}
 		c.Header("Content-Type", media.MimeType)
@@ -225,7 +226,7 @@ func (s *Server) PublicInspirationMedia(c *gin.Context) {
 func (s *Server) AdminListInspirations(c *gin.Context) {
 	var rows []models.Inspiration
 	if err := s.DB.Omit("Prompt").Order("id desc").Find(&rows).Error; err != nil {
-		Fail(c, http.StatusInternalServerError, "灵感列表加载失败")
+		FailWithError(c, http.StatusInternalServerError, "灵感列表加载失败", err)
 		return
 	}
 	type listItem struct {
@@ -261,7 +262,7 @@ func (s *Server) AdminSaveInspiration(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, inspirationUploadBytes)
 	form, err := c.MultipartForm()
 	if err != nil {
-		Fail(c, http.StatusBadRequest, "无法读取上传内容，或文件总大小超出限制")
+		FailWithError(c, http.StatusBadRequest, "无法读取上传内容，或文件总大小超出限制", err)
 		return
 	}
 	defer form.RemoveAll()
@@ -319,7 +320,7 @@ func (s *Server) AdminSaveInspiration(c *gin.Context) {
 		if err := s.storeInspirationFiles(ctx, media, order, files, &newKeys); err != nil {
 			s.cleanInspirationFiles(ctx, newKeys)
 			_ = c.Error(err)
-			Fail(c, http.StatusInternalServerError, "成片存储失败，请检查媒体存储配置后重试")
+			FailWithError(c, http.StatusInternalServerError, "成片存储失败，请检查媒体存储配置后重试", err)
 			return
 		}
 	}
@@ -348,7 +349,7 @@ func (s *Server) AdminSaveInspiration(c *gin.Context) {
 	if err != nil {
 		s.cleanInspirationFiles(ctx, newKeys)
 		_ = c.Error(err)
-		Fail(c, http.StatusInternalServerError, "灵感作品保存失败")
+		FailWithError(c, http.StatusInternalServerError, "灵感作品保存失败", err)
 		return
 	}
 	retained := make(map[string]bool, len(media))

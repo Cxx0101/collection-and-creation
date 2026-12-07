@@ -2,15 +2,19 @@ package httpapi
 
 import (
 	"archive/zip"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
 	"sparkstudio/backend/internal/models"
 )
 
@@ -24,7 +28,10 @@ func (s *Server) ListAssets(c *gin.Context) {
 		q = q.Where("name LIKE ?", "%"+kw+"%")
 	}
 	var list []models.Asset
-	q.Order("id desc").Limit(300).Find(&list)
+	if err := q.Order("id desc").Limit(300).Find(&list).Error; err != nil {
+		FailWithError(c, 500, "资产列表加载失败", err)
+		return
+	}
 	s.resolveAssetURLs(list)
 	OK(c, list)
 }
@@ -34,7 +41,7 @@ func (s *Server) UploadAsset(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 201<<20)
 	fh, err := c.FormFile("file")
 	if err != nil {
-		Fail(c, 400, "请选择需要上传的文件")
+		FailWithError(c, 400, "请选择需要上传的文件", err)
 		return
 	}
 	if fh.Size > 200*1024*1024 {
@@ -58,7 +65,7 @@ func (s *Server) UploadAsset(c *gin.Context) {
 	objectKey := newObjectKey("uploads", ext)
 	file, err := fh.Open()
 	if err != nil {
-		Fail(c, 400, "无法读取上传文件")
+		FailWithError(c, 400, "无法读取上传文件", err)
 		return
 	}
 	defer file.Close()
@@ -70,12 +77,12 @@ func (s *Server) UploadAsset(c *gin.Context) {
 			return
 		}
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			Fail(c, 400, "无法读取上传图片")
+			FailWithError(c, 400, "无法读取上传图片", err)
 			return
 		}
 	}
 	if err := s.putObject(c.Request.Context(), objectKey, file, fh.Size, contentType); err != nil {
-		Fail(c, 500, "对象存储上传失败："+err.Error())
+		FailWithError(c, 500, "对象存储上传失败", err)
 		return
 	}
 	kind := detectKind(contentType, name)
@@ -86,7 +93,7 @@ func (s *Server) UploadAsset(c *gin.Context) {
 	}
 	if err := s.DB.Create(&a).Error; err != nil {
 		_ = s.deleteObject(c.Request.Context(), objectKey)
-		Fail(c, 500, "资产记录创建失败")
+		FailWithError(c, 500, "资产记录创建失败", err)
 		return
 	}
 	OK(c, a)
@@ -95,12 +102,21 @@ func (s *Server) UploadAsset(c *gin.Context) {
 func (s *Server) DeleteAsset(c *gin.Context) {
 	u := CurrentUser(c)
 	var a models.Asset
-	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&a).Error; err != nil {
+	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&a).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "资产不存在")
 		return
+	} else if err != nil {
+		FailWithError(c, 500, "读取资产失败", err)
+		return
 	}
-	s.DB.Delete(&a)
-	_ = s.deleteObject(c.Request.Context(), a.ObjectKey)
+	if err := s.DB.Delete(&a).Error; err != nil {
+		FailWithError(c, 500, "资产记录删除失败", err)
+		return
+	}
+	if err := s.deleteObject(c.Request.Context(), a.ObjectKey); err != nil {
+		FailWithError(c, 502, "资产记录已删除，但存储文件删除失败", err)
+		return
+	}
 	OK(c, gin.H{"deleted": true})
 }
 
@@ -108,18 +124,35 @@ func (s *Server) BatchDeleteAssets(c *gin.Context) {
 	var req struct {
 		IDs []uint `json:"ids"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || len(req.IDs) == 0 {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "批量删除请求参数格式错误")
+		return
+	}
+	if len(req.IDs) == 0 {
 		Fail(c, 400, "请选择需要删除的资产")
 		return
 	}
 	u := CurrentUser(c)
 	var assets []models.Asset
-	s.DB.Where("owner_user_id = ? AND id IN ?", u.ID, req.IDs).Find(&assets)
-	for _, asset := range assets {
-		_ = s.deleteObject(c.Request.Context(), asset.ObjectKey)
+	if err := s.DB.Where("owner_user_id = ? AND id IN ?", u.ID, req.IDs).Find(&assets).Error; err != nil {
+		FailWithError(c, 500, "读取待删除资产失败", err)
+		return
 	}
-	s.DB.Where("owner_user_id = ? AND id IN ?", u.ID, req.IDs).Delete(&models.Asset{})
-	OK(c, gin.H{"deleted": len(req.IDs)})
+	if err := s.DB.Where("owner_user_id = ? AND id IN ?", u.ID, req.IDs).Delete(&models.Asset{}).Error; err != nil {
+		FailWithError(c, 500, "批量删除资产记录失败", err)
+		return
+	}
+	var cleanupErr error
+	for _, asset := range assets {
+		if err := s.deleteObject(c.Request.Context(), asset.ObjectKey); err != nil && cleanupErr == nil {
+			cleanupErr = fmt.Errorf("文件 %s 删除失败：%w", asset.Name, err)
+		}
+	}
+	if cleanupErr != nil {
+		FailWithError(c, 502, "资产记录已批量删除，但部分存储文件清理失败", cleanupErr)
+		return
+	}
+	OK(c, gin.H{"deleted": len(assets)})
 }
 
 func (s *Server) DownloadAssetsZip(c *gin.Context) {
@@ -137,28 +170,61 @@ func (s *Server) DownloadAssetsZip(c *gin.Context) {
 		}
 	}
 	var list []models.Asset
-	s.DB.Where("owner_user_id = ? AND id IN ?", u.ID, ids).Find(&list)
+	if err := s.DB.Where("owner_user_id = ? AND id IN ?", u.ID, ids).Find(&list).Error; err != nil {
+		FailWithError(c, 500, "读取待打包资产失败", err)
+		return
+	}
 	if len(list) == 0 {
 		Fail(c, 404, "没有可打包的资产")
 		return
 	}
-	c.Header("Content-Type", "application/zip")
-	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="sparkstudio-assets-%s.zip"`, time.Now().Format("20060102-150405")))
-	zw := zip.NewWriter(c.Writer)
-	defer zw.Close()
+	temp, err := os.CreateTemp("", "sparkstudio-assets-*.zip")
+	if err != nil {
+		FailWithError(c, 500, "创建压缩包失败", err)
+		return
+	}
+	tempName := temp.Name()
+	defer func() {
+		_ = temp.Close()
+		_ = os.Remove(tempName)
+	}()
+	zw := zip.NewWriter(temp)
 	for _, a := range list {
 		if a.ObjectKey == "" {
 			continue
 		}
 		f, err := s.openObject(c.Request.Context(), a.ObjectKey)
 		if err != nil {
-			continue
+			_ = zw.Close()
+			FailWithError(c, 502, fmt.Sprintf("打包资产「%s」失败", a.Name), err)
+			return
 		}
 		w, err := zw.Create(filepath.Base(a.Name))
 		if err == nil {
-			_, _ = io.Copy(w, f)
+			_, err = io.Copy(w, f)
 		}
-		f.Close()
+		closeErr := f.Close()
+		if err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			_ = zw.Close()
+			FailWithError(c, 502, fmt.Sprintf("写入资产「%s」失败", a.Name), err)
+			return
+		}
+	}
+	if err := zw.Close(); err != nil {
+		FailWithError(c, 500, "完成压缩包失败", err)
+		return
+	}
+	if _, err := temp.Seek(0, io.SeekStart); err != nil {
+		FailWithError(c, 500, "读取压缩包失败", err)
+		return
+	}
+	c.Header("Content-Type", "application/zip")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="sparkstudio-assets-%s.zip"`, time.Now().Format("20060102-150405")))
+	if _, err := io.Copy(c.Writer, temp); err != nil {
+		_ = c.Error(err)
 	}
 }
 
@@ -205,7 +271,10 @@ func defaultStr(v, def string) string {
 func (s *Server) ListProducts(c *gin.Context) {
 	u := CurrentUser(c)
 	var list []models.Product
-	s.DB.Preload("Images").Where("owner_user_id = ?", u.ID).Order("id desc").Find(&list)
+	if err := s.DB.Preload("Images").Where("owner_user_id = ?", u.ID).Order("id desc").Find(&list).Error; err != nil {
+		FailWithError(c, 500, "商品列表加载失败", err)
+		return
+	}
 	OK(c, list)
 }
 
@@ -222,60 +291,103 @@ type productReq struct {
 
 func (s *Server) CreateProduct(c *gin.Context) {
 	var req productReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "商品创建请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
 		Fail(c, 400, "商品名称不能为空")
 		return
 	}
 	u := CurrentUser(c)
 	p := models.Product{OwnerUserID: u.ID, Name: req.Name, Description: req.Description, Seed: req.Seed}
-	if err := s.DB.Create(&p).Error; err != nil {
-		Fail(c, 500, "商品创建失败")
+	if err := s.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&p).Error; err != nil {
+			return err
+		}
+		return replaceProductImages(tx, p.ID, req)
+	}); err != nil {
+		FailWithError(c, 500, "商品创建失败", err)
 		return
 	}
-	s.replaceProductImages(p.ID, req)
-	s.DB.Preload("Images").First(&p, p.ID)
+	if err := s.DB.Preload("Images").First(&p, p.ID).Error; err != nil {
+		FailWithError(c, 500, "商品已创建，但读取商品资料失败", err)
+		return
+	}
 	OK(c, p)
 }
 
 func (s *Server) UpdateProduct(c *gin.Context) {
 	var req productReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "商品保存请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
 		Fail(c, 400, "商品名称不能为空")
 		return
 	}
 	u := CurrentUser(c)
 	var p models.Product
-	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&p).Error; err != nil {
+	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&p).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "商品不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, 500, "读取商品失败", err)
 		return
 	}
 	p.Name, p.Description, p.Seed = req.Name, req.Description, req.Seed
-	s.DB.Save(&p)
-	s.DB.Where("product_id = ?", p.ID).Delete(&models.ProductImage{})
-	s.replaceProductImages(p.ID, req)
-	s.DB.Preload("Images").First(&p, p.ID)
+	if err := s.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(&p).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("product_id = ?", p.ID).Delete(&models.ProductImage{}).Error; err != nil {
+			return err
+		}
+		return replaceProductImages(tx, p.ID, req)
+	}); err != nil {
+		FailWithError(c, 500, "商品保存失败", err)
+		return
+	}
+	if err := s.DB.Preload("Images").First(&p, p.ID).Error; err != nil {
+		FailWithError(c, 500, "商品已保存，但读取商品资料失败", err)
+		return
+	}
 	OK(c, p)
 }
 
-func (s *Server) replaceProductImages(productID uint, req productReq) {
+func replaceProductImages(tx *gorm.DB, productID uint, req productReq) error {
 	for i, img := range req.Images {
 		name := img.Name
 		if strings.TrimSpace(name) == "" {
 			name = fmt.Sprintf("参考图_%02d.png", i+1)
 		}
-		s.DB.Create(&models.ProductImage{ProductID: productID, Name: name, URL: img.URL, Seed: img.Seed, SortOrder: i + 1})
+		if err := tx.Create(&models.ProductImage{ProductID: productID, Name: name, URL: img.URL, Seed: img.Seed, SortOrder: i + 1}).Error; err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func (s *Server) DeleteProduct(c *gin.Context) {
 	u := CurrentUser(c)
 	var p models.Product
-	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&p).Error; err != nil {
+	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&p).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "商品不存在")
 		return
+	} else if err != nil {
+		FailWithError(c, 500, "读取商品失败", err)
+		return
 	}
-	s.DB.Where("product_id = ?", p.ID).Delete(&models.ProductImage{})
-	s.DB.Delete(&p)
+	if err := s.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("product_id = ?", p.ID).Delete(&models.ProductImage{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&p).Error
+	}); err != nil {
+		FailWithError(c, 500, "商品删除失败", err)
+		return
+	}
 	OK(c, gin.H{"deleted": true})
 }
 

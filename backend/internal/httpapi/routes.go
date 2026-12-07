@@ -168,6 +168,7 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 			admin.PUT("/tikhub", s.AdminUpdateTikhub)
 			admin.POST("/tikhub/test", s.AdminTestTikhub)
 			admin.GET("/jobs", s.AdminListJobs)
+			admin.GET("/jobs/:id/outputs", s.AdminGetJobOutputs)
 			admin.POST("/jobs/:id/cancel", s.AdminCancelJob)
 			admin.GET("/ledger", s.AdminListLedger)
 		}
@@ -178,8 +179,12 @@ func (s *Server) Health(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 	defer cancel()
 	db, err := s.DB.DB()
-	if err != nil || db.PingContext(ctx) != nil {
-		Fail(c, http.StatusServiceUnavailable, "数据库连接不可用")
+	if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "数据库连接不可用", err)
+		return
+	}
+	if err := db.PingContext(ctx); err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "数据库连接不可用", err)
 		return
 	}
 	OK(c, gin.H{"status": "ok"})

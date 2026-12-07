@@ -10,7 +10,7 @@ export type Branding = {
   faviconUrl: string
 }
 
-export const DEFAULT_SITE_NAME = '星芒创作 SparkStudio'
+export const DEFAULT_SITE_NAME = 'SparkStudio'
 
 type ContextValue = {
   user: AdminUser | null

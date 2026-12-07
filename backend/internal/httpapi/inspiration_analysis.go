@@ -64,7 +64,7 @@ func (s *Server) AdminAnalyzeInspiration(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, inspirationUploadBytes)
 	form, err := c.MultipartForm()
 	if err != nil {
-		Fail(c, http.StatusBadRequest, "无法读取成片，或文件总大小超出限制")
+		FailWithError(c, http.StatusBadRequest, "无法读取成片，或文件总大小超出限制", err)
 		return
 	}
 	defer form.RemoveAll()
@@ -104,24 +104,28 @@ func (s *Server) AdminAnalyzeInspiration(c *gin.Context) {
 
 	model, _, _, err := s.resolveStudioModel(0, "platform", "", "article")
 	if err != nil {
-		Fail(c, http.StatusServiceUnavailable, "请先在后台配置支持图片输入的理解模型")
+		FailWithError(c, http.StatusServiceUnavailable, "请先在后台配置支持图片输入的理解模型", err)
 		return
 	}
 	provider, _, err := s.jobProvider(models.StudioJob{ProviderID: model.ProviderID, ModelID: model.ModelID, ModelSource: "platform"})
-	if err != nil || strings.TrimSpace(provider.APIKey) == "" {
-		Fail(c, http.StatusServiceUnavailable, "理解模型不可用，请检查供应商配置")
+	if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "理解模型不可用，请检查供应商配置", err)
+		return
+	}
+	if strings.TrimSpace(provider.APIKey) == "" {
+		Fail(c, http.StatusServiceUnavailable, "理解模型不可用：供应商 API Key 尚未配置")
 		return
 	}
 	references, shotRanges, err := s.inspirationAnalysisReferences(ctx, kind, media, order, files)
 	if err != nil {
 		_ = c.Error(err)
-		Fail(c, http.StatusUnprocessableEntity, "无法读取成片画面，请检查文件或媒体存储后重试")
+		FailWithError(c, http.StatusUnprocessableEntity, "无法读取成片画面，请检查文件或媒体存储后重试", err)
 		return
 	}
 	result, err := generateInspirationCopy(ctx, provider, kind, references, shotRanges)
 	if err != nil {
 		_ = c.Error(err)
-		Fail(c, http.StatusBadGateway, "成片解析失败，请确认默认理解模型支持图片输入，或稍后重试")
+		FailWithError(c, http.StatusBadGateway, "成片解析失败，请确认默认理解模型支持图片输入，或稍后重试", err)
 		return
 	}
 	OK(c, result)

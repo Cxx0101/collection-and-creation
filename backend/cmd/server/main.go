@@ -107,7 +107,7 @@ func main() {
 		path, _, _ := strings.Cut(p.Path, "?")
 		return p.TimeStamp.Format(time.RFC3339) + " " + p.Method + " " + path + " " +
 			http.StatusText(p.StatusCode) + " " + p.Latency.String() + "\n"
-	}), gin.Recovery())
+	}), httpapi.ServerRecovery())
 	_ = r.SetTrustedProxies([]string{"127.0.0.1", "::1"})
 	r.Use(cors.New(cors.Config{
 		AllowOriginFunc: func(origin string) bool {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, Navigate, NavLink, useParams } from 'react-router-dom'
 import { ApiError, api, del, post } from '../api'
 import { useApp } from '../AppContext'
-import { ConfirmModal, EmptyState } from '../components'
+import { ConfirmModal, EmptyState, Modal } from '../components'
 import type { Asset, Product, StudioJob } from '../types'
 
 export type CloneMode = 'video' | 'photo'
@@ -57,6 +57,103 @@ function RecordFields({ fields }: { fields: [string, ReactNode][] }) {
   )
 }
 
+type RecordImage = { url: string; alt: string }
+
+function RecordImageStrip({ images, label }: { images: RecordImage[]; label: string }) {
+  const [activeIndex, setActiveIndex] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (activeIndex === null) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        setActiveIndex((current) => current === null ? null : (current - 1 + images.length) % images.length)
+      }
+      if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        setActiveIndex((current) => current === null ? null : (current + 1) % images.length)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [activeIndex, images.length])
+
+  useEffect(() => {
+    if (activeIndex !== null && activeIndex >= images.length) setActiveIndex(null)
+  }, [activeIndex, images.length])
+
+  if (!images.length) return null
+  const active = activeIndex === null ? null : images[activeIndex]
+  const step = (direction: -1 | 1) => {
+    setActiveIndex((current) => current === null ? null : (current + direction + images.length) % images.length)
+  }
+
+  return (
+    <>
+      <div className="clone-record-images">
+        {images.map((image, index) => (
+          <button
+            key={`${image.url}-${index}`}
+            type="button"
+            className="clone-record-image-button"
+            onClick={() => setActiveIndex(index)}
+            aria-label={`查看${label}第 ${index + 1} 张大图`}
+          >
+            <img src={image.url} alt={image.alt} loading="lazy" decoding="async" />
+            <span aria-hidden="true">查看大图</span>
+          </button>
+        ))}
+      </div>
+      <Modal
+        open={active !== null}
+        title={activeIndex === null ? label : `${label} · ${activeIndex + 1} / ${images.length}`}
+        onClose={() => setActiveIndex(null)}
+        wide
+        className="clone-image-carousel-modal"
+        footer={
+          <>
+            <span className="help-text">可用键盘方向键浏览</span>
+            <div className="clone-image-carousel-footer-actions">
+              <button type="button" className="btn btn-outline" onClick={() => step(-1)}>上一张</button>
+              <button type="button" className="btn btn-outline" onClick={() => step(1)}>下一张</button>
+            </div>
+          </>
+        }
+      >
+        {active ? (
+          <div className="clone-image-carousel">
+            <div className="clone-image-carousel-stage">
+              <img src={active.url} alt={active.alt} />
+              {images.length > 1 ? (
+                <>
+                  <button type="button" className="clone-image-carousel-arrow prev" onClick={() => step(-1)} aria-label="上一张图片">‹</button>
+                  <button type="button" className="clone-image-carousel-arrow next" onClick={() => step(1)} aria-label="下一张图片">›</button>
+                </>
+              ) : null}
+            </div>
+            {images.length > 1 ? (
+              <div className="clone-image-carousel-thumbs" aria-label="图片列表">
+                {images.map((image, index) => (
+                  <button
+                    key={`${image.url}-thumb-${index}`}
+                    type="button"
+                    className={index === activeIndex ? 'is-active' : ''}
+                    onClick={() => setActiveIndex(index)}
+                    aria-label={`查看第 ${index + 1} 张图片`}
+                    aria-current={index === activeIndex ? 'true' : undefined}
+                  >
+                    <img src={image.url} alt="" loading="lazy" decoding="async" />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </Modal>
+    </>
+  )
+}
+
 function RecordPlan({ params, assets, mode, open, sourceImages }: {
   params: Record<string, unknown>
   assets: Asset[]
@@ -97,13 +194,10 @@ function RecordPlan({ params, assets, mode, open, sourceImages }: {
             {sourceTitle ? <strong>{sourceTitle}</strong> : null}
             {sourceText ? <p className="help-text">{sourceText}</p> : null}
             {sourceImages.length ? (
-              <div className="clone-record-images">
-                {sourceImages.map((url, index) => (
-                  <a key={url} href={url} target="_blank" rel="noopener noreferrer" aria-label={`打开原帖第 ${index + 1} 张图片`}>
-                    <img src={url} alt={`原帖第 ${index + 1} 张图片`} loading="lazy" decoding="async" />
-                  </a>
-                ))}
-              </div>
+              <RecordImageStrip
+                label="原帖图片"
+                images={sourceImages.map((url, index) => ({ url, alt: `原帖第 ${index + 1} 张图片` }))}
+              />
             ) : (
               <p className="clone-record-warning">这条记录没有原帖图片，方案不是按原帖画面复刻的，请重新采集原帖后再复刻。</p>
             )}
@@ -120,13 +214,13 @@ function RecordPlan({ params, assets, mode, open, sourceImages }: {
           ['情绪与视觉机制', [asText(strategy.emotion), asText(strategy.visualMechanism)].filter(Boolean).join(' · ')],
         ]} /> : null}
         {images.length > 0 && isPhoto ? (
-          <div className="clone-record-images">
-            {images.map((image, index) => (
-              <a key={image.id} href={image.url} target="_blank" rel="noopener noreferrer" aria-label={`打开第 ${index + 1} 张复刻图片`}>
-                <img src={image.url} alt={index === 0 ? '复刻封面' : `第 ${index + 1} 张复刻图片`} loading="lazy" decoding="async" />
-              </a>
-            ))}
-          </div>
+          <RecordImageStrip
+            label="复刻图片"
+            images={images.map((image, index) => ({
+              url: image.url,
+              alt: index === 0 ? '复刻封面' : `第 ${index + 1} 张复刻图片`,
+            }))}
+          />
         ) : null}
         {!isPhoto && video ? (
           <div className="clone-record-video">

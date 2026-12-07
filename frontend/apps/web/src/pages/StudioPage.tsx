@@ -27,6 +27,7 @@ const VIDEO_RESOLUTIONS = ['480p', '720p', '1080p'] as const
 const IMAGE_RES_EDGES: Record<string, number> = { '1K': 1024, '1.5K': 1536, '2K': 2048, '4K': 4096 }
 const SHOW_SKILLS = false
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const ALLOW_VIDEO_REFERENCES = false
 const LOCAL_ERASE_DEMO_GIF = '/gifs/local-erase-demo.gif?v=glint-sweep-3'
 const LOCAL_INPAINT_DEMO_GIF = '/gifs/local-inpaint-demo.gif?v=glint-sweep-3'
 
@@ -187,7 +188,7 @@ function videoCapability(provider: string, modelId: string): VideoCapability {
       resolutions: ['480p', '720p', '1080p'],
       ratios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'],
       audioChoices: [true, false],
-      note: 'Seedance 2.5 支持最多 30 张参考图与 10 个参考视频；首尾帧模式下画面比例自动跟随首帧。',
+      note: 'Seedance 2.5 支持最多 30 张参考图；首尾帧模式下画面比例自动跟随首帧。',
     }
   }
   if (normalizedModelId.includes('seedance-2-0-fast')) {
@@ -215,7 +216,7 @@ function videoCapability(provider: string, modelId: string): VideoCapability {
       resolutions: ['480p', '720p', '1080p'],
       ratios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16', 'adaptive'],
       audioChoices: [true, false],
-      note: 'Seedance 2.0 支持最多 9 张参考图与 3 个参考视频（总时长 ≤ 15 秒）。',
+      note: 'Seedance 2.0 支持最多 9 张参考图。',
     }
   }
   if (provider === 'kling' || modelId.includes('kling')) {
@@ -865,7 +866,8 @@ export default function StudioPage() {
   const unitCredits = modelResolutionCredits(currentModel, activeResolution)
   const estimated = outputCost(currentModel, toolId, isInpaintTool ? 1 : count, duration, activeResolution)
   const availableCredits = user?.credits ?? 0
-  const currentSlots = slots[toolId] || []
+  const currentSlots = (slots[toolId] || []).filter((slot) =>
+    toolId !== 'video' || ALLOW_VIDEO_REFERENCES || !isVideoUpload(slot))
   const inpaintSourceSlot = isInpaintTool ? currentSlots[0] : undefined
   const maskKey = `${toolId}:${inpaintSourceSlot?.id || ''}`
   const inpaintMask = inpaintSourceSlot ? inpaintMasks[maskKey] || '' : ''
@@ -938,7 +940,7 @@ export default function StudioPage() {
           : isInpaint
             ? 1
             : 4
-  const pickerMaxVideos = toolId === 'video' && videoMode === 'omni_reference' ? videoCap.maxVideos : 0
+  const pickerMaxVideos = ALLOW_VIDEO_REFERENCES && toolId === 'video' && videoMode === 'omni_reference' ? videoCap.maxVideos : 0
   const pickerImageCount = currentSlots.filter((slot) => !isVideoUpload(slot)).length
   const pickerVideoCount = currentSlots.filter(isVideoUpload).length
   const pickerImageRemaining = isInpaint ? 1 : Math.max(0, pickerMaxImages - pickerImageCount)
@@ -1056,6 +1058,24 @@ export default function StudioPage() {
   useEffect(() => {
     void loadData()
   }, [loadData])
+
+  useEffect(() => {
+    const refreshModels = () => {
+      void api<ModelCatalog>('/models/catalog').then((next) => {
+        setCatalog(next)
+        setSelectedModels((current) => {
+          const available = [...next.platform, ...next.custom]
+          return Object.fromEntries(Object.entries(current).map(([tool, value]) => [
+            tool, available.some((model) => model.value === value)
+              ? value
+              : available.find((model) => model.capability === capabilityForTool(tool))?.value || '',
+          ]))
+        })
+      }).catch(() => {})
+    }
+    window.addEventListener('sparkstudio:models-updated', refreshModels)
+    return () => window.removeEventListener('sparkstudio:models-updated', refreshModels)
+  }, [])
 
   const setPrompt = (value: string) => setPrompts((current) => ({ ...current, [toolId]: value }))
 
@@ -1491,8 +1511,9 @@ export default function StudioPage() {
 
   function renderReferenceUploader(kind: 'image' | 'video') {
     const isVideoTool = kind === 'video'
+    const showVideoReferences = isVideoTool && ALLOW_VIDEO_REFERENCES
     const maxImages = isVideoTool ? videoCap.maxRefs : 4
-    const maxVideos = isVideoTool ? videoCap.maxVideos : 0
+    const maxVideos = showVideoReferences ? videoCap.maxVideos : 0
     let imageNumber = 0
     let videoNumber = 0
     const labeledSlots = currentSlots.map((slot) => {
@@ -1503,8 +1524,8 @@ export default function StudioPage() {
       imageNumber += 1
       return { slot, label: `图片${imageNumber}` }
     })
-    const openPicker = () => openAssetPicker(isVideoTool ? 'any' : 'image')
-    const activeTab = !isVideoTool && referenceTab === 'video' ? 'all' : referenceTab
+    const openPicker = () => openAssetPicker(showVideoReferences ? 'any' : 'image')
+    const activeTab = !showVideoReferences && referenceTab === 'video' ? 'all' : referenceTab
     const imageReferences = labeledSlots.filter(({ slot }) => !isVideoUpload(slot))
     const videoReferences = labeledSlots.filter(({ slot }) => isVideoUpload(slot))
     const visibleSlots =
@@ -1516,7 +1537,7 @@ export default function StudioPage() {
     const tabOptions: Array<{ id: 'all' | 'image' | 'video'; label: string }> = [
       { id: 'all', label: `全部 (${currentSlots.length})` },
       { id: 'image', label: imageReferences.length ? `图片 (${imageReferences.length})` : '图片' },
-      ...(isVideoTool ? [{ id: 'video' as const, label: videoReferences.length ? `视频 (${videoReferences.length})` : '视频' }] : []),
+      ...(showVideoReferences ? [{ id: 'video' as const, label: videoReferences.length ? `视频 (${videoReferences.length})` : '视频' }] : []),
     ]
     const capacityLabel = isVideoTool
       ? `图片 ${imageReferences.length}/${maxImages}${maxVideos ? ` · 视频 ${videoReferences.length}/${maxVideos}` : ''}`
@@ -1525,12 +1546,12 @@ export default function StudioPage() {
 
     if (!currentSlots.length) {
       return (
-        <button type="button" className="studio-ref-empty-tile" onClick={openPicker} aria-label={isVideoTool ? '上传参考图片或视频' : '上传参考图片'}>
+        <button type="button" className="studio-ref-empty-tile" onClick={openPicker} aria-label="上传参考图片">
           <span className="studio-ref-empty-plus">
             <PlusIcon size={20} />
           </span>
-          <strong>{isVideoTool ? '参考内容' : '参考图'}</strong>
-          <small>{isVideoTool ? `最多 ${maxImages + maxVideos} 个` : `最多 ${maxImages} 张`}</small>
+          <strong>参考图</strong>
+          <small>最多 {maxImages} 张</small>
         </button>
       )
     }
@@ -1610,11 +1631,11 @@ export default function StudioPage() {
               className="studio-ref-add-tile"
               onClick={openPicker}
               disabled={!canAdd}
-              aria-label={canAdd ? `添加参考内容，${capacityLabel}` : `参考内容已达上限，${capacityLabel}`}
-              title={canAdd ? `${capacityLabel}，从资产库选择或上传新文件` : `${capacityLabel}，参考内容已达上限`}
+              aria-label={canAdd ? `添加参考图片，${capacityLabel}` : `参考图片已达上限，${capacityLabel}`}
+              title={canAdd ? `${capacityLabel}，从资产库选择或上传新文件` : `${capacityLabel}，参考图片已达上限`}
             >
               <PlusIcon size={18} />
-              <span>参考内容</span>
+              <span>参考图</span>
               {!canAdd ? <small>已达上限</small> : null}
             </button>
           </div>
@@ -1906,7 +1927,7 @@ export default function StudioPage() {
           {videoCap.note ? <div className="param-hint-line">{videoCap.note}</div> : null}
           <div className="param-hint-line">
             当前参考图 {videoReferenceCount}/{videoCap.maxRefs} 张
-            {videoCap.maxVideos ? ` · 参考视频 ${videoFileCount}/${videoCap.maxVideos} 个` : ''}
+            {ALLOW_VIDEO_REFERENCES && videoCap.maxVideos ? ` · 参考视频 ${videoFileCount}/${videoCap.maxVideos} 个` : ''}
           </div>
         </>
       )
@@ -2223,7 +2244,6 @@ export default function StudioPage() {
     if (toolId === 'video') {
       const imageReferences = currentSlots.filter((slot) => !/\.(mp4|mov|webm|mkv)$/i.test(slot.name))
       const videoReferences = currentSlots.filter((slot) => /\.(mp4|mov|webm|mkv)$/i.test(slot.name))
-      const videoSeconds = videoReferences.length * 10
       const selectedSkill = skills.find((skill) => String(skill.id) === skillId)
       return (
         <section className="studio-composer-dark" aria-label="视频创作输入台">
@@ -2342,7 +2362,7 @@ export default function StudioPage() {
           <div className="composer-meta-footer">
             <span>
               {videoMode === 'omni_reference'
-                ? `${videoReferences.length ? `已选 ${videoReferences.length} 个参考视频 · ${videoSeconds.toFixed(1)}s；` : ''}输入 @ 可引用视频；通过已配置 OSS / TOS / COS 临时签名链接供模型读取。`
+                ? `当前仅支持图片参考；输入 @ 可引用参考图片，参考素材会通过已配置 OSS / TOS / COS 临时签名链接提供给模型。`
                 : '首尾帧模式下，需分别指定首帧与尾帧图片，提示词不少于 10 个字。'}
             </span>
             <span className="tabular">{(prompts.video || '').length} / 12000</span>
@@ -2677,11 +2697,19 @@ export default function StudioPage() {
               ) : null}
               {customModels.length ? (
                 <optgroup label="轨道 B · 我的自定义大模型（0 积分直连）">
-                  {customModels.map((model) => (
+                  {customModels.map((model) => {
+                    const providerName = model.providerName.trim()
+                    const displayName = model.displayName.trim()
+                    const providerPrefix = `${providerName} · `
+                    const configuredName = displayName.startsWith(providerPrefix)
+                      ? displayName.slice(providerPrefix.length).trim()
+                      : displayName
+                    return (
                       <option key={model.value} value={model.value}>
-                        自有接口 (0 积分) · {model.providerName}
+                        {configuredName || model.modelId}
                       </option>
-                    ))}
+                    )
+                  })}
                 </optgroup>
               ) : null}
             </Select>
@@ -2864,7 +2892,7 @@ export default function StudioPage() {
 
       <Modal
         open={pickerOpen}
-        title={isInpaint ? '选择原图' : '选择参考内容'}
+        title={isInpaint ? '选择原图' : pickerMode === 'image' ? '选择参考图片' : '选择参考内容'}
         wide
         className="asset-picker-modal"
         onClose={closeAssetPicker}
@@ -2926,7 +2954,7 @@ export default function StudioPage() {
             ? '选择一张资产库图片，或上传新文件。'
             : pickerMode === 'any'
             ? '图片与视频可混合多选；视频参考会通过对象存储临时签名链接提供给模型。'
-            : '从个人资产库多选，或直接上传新文件转存至统一对象存储。'}
+            : '仅支持图片参考；从个人资产库多选，或直接上传新图片转存至统一对象存储。'}
         </div>
         <div className="grid-4 asset-picker-grid">
           {filteredAssets.map((asset) => {

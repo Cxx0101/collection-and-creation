@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -24,13 +25,20 @@ type skillReq struct {
 func (s *Server) ListSkills(c *gin.Context) {
 	u := CurrentUser(c)
 	var list []models.Skill
-	s.DB.Where("builtin = ? OR owner_user_id = ?", true, u.ID).Order("builtin desc, id asc").Find(&list)
+	if err := s.DB.Where("builtin = ? OR owner_user_id = ?", true, u.ID).Order("builtin desc, id asc").Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "技能列表加载失败", err)
+		return
+	}
 	OK(c, list)
 }
 
 func (s *Server) CreateSkill(c *gin.Context) {
 	var req skillReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "技能创建请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
 		Fail(c, 400, "技能名称不能为空")
 		return
 	}
@@ -41,7 +49,7 @@ func (s *Server) CreateSkill(c *gin.Context) {
 	u := CurrentUser(c)
 	row := models.Skill{OwnerUserID: u.ID, Name: strings.TrimSpace(req.Name), Description: req.Description, Content: req.Content}
 	if err := s.DB.Create(&row).Error; err != nil {
-		Fail(c, 500, "技能创建失败")
+		FailWithError(c, 500, "技能创建失败", err)
 		return
 	}
 	OK(c, row)
@@ -49,19 +57,26 @@ func (s *Server) CreateSkill(c *gin.Context) {
 
 func (s *Server) UpdateSkill(c *gin.Context) {
 	var req skillReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "技能保存请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Name) == "" {
 		Fail(c, 400, "技能名称不能为空")
 		return
 	}
 	u := CurrentUser(c)
 	var row models.Skill
-	if err := s.DB.Where("id = ? AND owner_user_id = ? AND builtin = ?", IDParam(c, "id"), u.ID, false).First(&row).Error; err != nil {
+	if err := s.DB.Where("id = ? AND owner_user_id = ? AND builtin = ?", IDParam(c, "id"), u.ID, false).First(&row).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "个人技能不存在或不可编辑")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取技能失败", err)
 		return
 	}
 	row.Name, row.Description, row.Content = strings.TrimSpace(req.Name), req.Description, req.Content
 	if err := s.DB.Save(&row).Error; err != nil {
-		Fail(c, 500, "技能保存失败")
+		FailWithError(c, 500, "技能保存失败", err)
 		return
 	}
 	OK(c, row)
@@ -70,6 +85,10 @@ func (s *Server) UpdateSkill(c *gin.Context) {
 func (s *Server) DeleteSkill(c *gin.Context) {
 	u := CurrentUser(c)
 	res := s.DB.Where("id = ? AND owner_user_id = ? AND builtin = ?", IDParam(c, "id"), u.ID, false).Delete(&models.Skill{})
+	if res.Error != nil {
+		FailWithError(c, 500, "技能删除失败", res.Error)
+		return
+	}
 	if res.RowsAffected == 0 {
 		Fail(c, 404, "个人技能不存在或不可删除")
 		return
@@ -98,13 +117,13 @@ func (s *Server) ListWorkflows(c *gin.Context) {
 	u := CurrentUser(c)
 	var list []models.Workflow
 	if err := s.DB.Where("owner_user_id = ?", u.ID).Order("id desc").Find(&list).Error; err != nil {
-		Fail(c, 500, "流水线加载失败")
+		FailWithError(c, 500, "流水线加载失败", err)
 		return
 	}
 	latestIDs := s.DB.Model(&models.WorkflowRun{}).Select("MAX(id)").Where("owner_user_id = ?", u.ID).Group("workflow_id")
 	var runs []models.WorkflowRun
 	if err := s.DB.Where("id IN (?)", latestIDs).Find(&runs).Error; err != nil {
-		Fail(c, 500, "流水线状态加载失败")
+		FailWithError(c, 500, "流水线状态加载失败", err)
 		return
 	}
 	runByWorkflow := make(map[uint]*models.WorkflowRun, len(runs))
@@ -172,7 +191,7 @@ func (s *Server) workflowFromRequest(u uint, req workflowReq) (models.Workflow, 
 func (s *Server) CreateWorkflow(c *gin.Context) {
 	var req workflowReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "流水线配置格式无效")
+		FailBind(c, err, "流水线配置格式无效")
 		return
 	}
 	u := CurrentUser(c)
@@ -196,7 +215,7 @@ func (s *Server) CreateWorkflow(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
-		Fail(c, 500, "流水线创建失败")
+		FailWithError(c, 500, "流水线创建失败", err)
 		return
 	}
 	OK(c, newWorkflowView(row))
@@ -205,7 +224,7 @@ func (s *Server) CreateWorkflow(c *gin.Context) {
 func (s *Server) UpdateWorkflow(c *gin.Context) {
 	var req workflowReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "流水线配置格式无效")
+		FailBind(c, err, "流水线配置格式无效")
 		return
 	}
 	u := CurrentUser(c)
@@ -262,7 +281,7 @@ func (s *Server) UpdateWorkflow(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		Fail(c, 500, "流水线保存失败")
+		FailWithError(c, 500, "流水线保存失败", err)
 		return
 	}
 	OK(c, newWorkflowView(row))
@@ -272,7 +291,11 @@ func (s *Server) UpdateWorkflowEnabled(c *gin.Context) {
 	var req struct {
 		Enabled *bool `json:"enabled"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.Enabled == nil {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "流水线启停请求参数格式错误")
+		return
+	}
+	if req.Enabled == nil {
 		Fail(c, 400, "请指定流水线启停状态")
 		return
 	}
@@ -328,7 +351,7 @@ func (s *Server) UpdateWorkflowEnabled(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		Fail(c, 500, "流水线状态保存失败")
+		FailWithError(c, 500, "流水线状态保存失败", err)
 		return
 	}
 	OK(c, newWorkflowView(row))
@@ -359,7 +382,7 @@ func (s *Server) DeleteWorkflow(c *gin.Context) {
 		} else if errors.Is(err, errWorkflowRunning) {
 			Fail(c, 409, "流水线正在运行，请等待本轮结束后再删除")
 		} else {
-			Fail(c, 500, "删除流水线失败")
+			FailWithError(c, 500, "删除流水线失败", err)
 		}
 		return
 	}
@@ -388,13 +411,16 @@ func (s *Server) RunWorkflow(c *gin.Context) {
 func (s *Server) ListWorkflowRuns(c *gin.Context) {
 	u := CurrentUser(c)
 	var workflow models.Workflow
-	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&workflow).Error; err != nil {
+	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&workflow).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "流水线不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取流水线失败", err)
 		return
 	}
 	runs := []models.WorkflowRun{}
 	if err := s.DB.Where("workflow_id = ? AND owner_user_id = ?", workflow.ID, u.ID).Order("id desc").Limit(20).Find(&runs).Error; err != nil {
-		Fail(c, 500, "运行记录加载失败")
+		FailWithError(c, 500, "运行记录加载失败", err)
 		return
 	}
 	assetsByRun := map[uint][]models.Asset{}
@@ -409,7 +435,7 @@ func (s *Server) ListWorkflowRuns(c *gin.Context) {
 	if len(runByJob) > 0 {
 		var assets []models.Asset
 		if err := s.DB.Where("owner_user_id = ? AND job_id IN ?", u.ID, jobIDs).Order("id desc").Find(&assets).Error; err != nil {
-			Fail(c, 500, "流水线产物加载失败")
+			FailWithError(c, 500, "流水线产物加载失败", err)
 			return
 		}
 		s.resolveAssetURLs(assets)
@@ -424,7 +450,10 @@ func (s *Server) ListWorkflowRuns(c *gin.Context) {
 func (s *Server) ListCloneDrafts(c *gin.Context) {
 	u := CurrentUser(c)
 	var list []models.CloneDraft
-	s.DB.Where("owner_user_id = ?", u.ID).Order("id desc").Find(&list)
+	if err := s.DB.Where("owner_user_id = ?", u.ID).Order("id desc").Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "复刻草稿列表加载失败", err)
+		return
+	}
 	OK(c, list)
 }
 
@@ -438,7 +467,11 @@ type cloneDraftReq struct {
 
 func (s *Server) CreateCloneDraft(c *gin.Context) {
 	var req cloneDraftReq
-	if err := c.ShouldBindJSON(&req); err != nil || (strings.TrimSpace(req.Title) == "" && strings.TrimSpace(req.SourceURL) == "") {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "复刻草稿创建请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Title) == "" && strings.TrimSpace(req.SourceURL) == "" {
 		Fail(c, 400, "请填写草稿标题或来源链接")
 		return
 	}
@@ -451,7 +484,7 @@ func (s *Server) CreateCloneDraft(c *gin.Context) {
 	u := CurrentUser(c)
 	row := models.CloneDraft{OwnerUserID: u.ID, Title: req.Title, SourceURL: req.SourceURL, Platform: req.Platform, Status: req.Status, Seed: req.Seed}
 	if err := s.DB.Create(&row).Error; err != nil {
-		Fail(c, 500, "复刻草稿保存失败")
+		FailWithError(c, 500, "复刻草稿保存失败", err)
 		return
 	}
 	OK(c, row)
@@ -460,13 +493,16 @@ func (s *Server) CreateCloneDraft(c *gin.Context) {
 func (s *Server) UpdateCloneDraft(c *gin.Context) {
 	var req cloneDraftReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "复刻草稿保存请求参数格式错误")
 		return
 	}
 	u := CurrentUser(c)
 	var row models.CloneDraft
-	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&row).Error; err != nil {
+	if err := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&row).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		Fail(c, 404, "复刻草稿不存在")
+		return
+	} else if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "读取复刻草稿失败", err)
 		return
 	}
 	if req.Title != "" {
@@ -484,13 +520,20 @@ func (s *Server) UpdateCloneDraft(c *gin.Context) {
 	if req.Seed != 0 {
 		row.Seed = req.Seed
 	}
-	s.DB.Save(&row)
+	if err := s.DB.Save(&row).Error; err != nil {
+		FailWithError(c, 500, "复刻草稿保存失败", err)
+		return
+	}
 	OK(c, row)
 }
 
 func (s *Server) DeleteCloneDraft(c *gin.Context) {
 	u := CurrentUser(c)
 	res := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).Delete(&models.CloneDraft{})
+	if res.Error != nil {
+		FailWithError(c, 500, "复刻草稿删除失败", res.Error)
+		return
+	}
 	if res.RowsAffected == 0 {
 		Fail(c, 404, "复刻草稿不存在")
 		return
@@ -519,6 +562,7 @@ type cloneAnalyzeScene struct {
 	Time           string  `json:"time"`
 	Start          float64 `json:"start,omitempty"`
 	End            float64 `json:"end,omitempty"`
+	ContinuesShot  bool    `json:"continuesShot,omitempty"`
 	Title          string  `json:"title"`
 	Description    string  `json:"description"`
 	Prompt         string  `json:"prompt"`
@@ -670,7 +714,7 @@ func appendUniqueStrings(groups ...[]string) []string {
 func (s *Server) AnalyzeClone(c *gin.Context) {
 	var req cloneAnalyzeReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "结构解析请求参数格式错误")
 		return
 	}
 	if strings.TrimSpace(req.SourceURL) == "" && req.AssetID == 0 &&
@@ -707,7 +751,11 @@ func (s *Server) AnalyzeClone(c *gin.Context) {
 			err := s.DB.Model(&models.Asset{}).Where(
 				"owner_user_id = ? AND kind = ? AND id IN ? AND object_key <> ''", u.ID, "image", req.PhotoAssetIDs,
 			).Count(&available).Error
-			if err != nil || available != int64(len(req.PhotoAssetIDs)) {
+			if err != nil {
+				FailWithError(c, http.StatusServiceUnavailable, "校验图片素材失败", err)
+				return
+			}
+			if available != int64(len(req.PhotoAssetIDs)) {
 				Fail(c, 400, "请选择自己的图片素材，每张图片只能选一次")
 				return
 			}
@@ -718,6 +766,9 @@ func (s *Server) AnalyzeClone(c *gin.Context) {
 		if err := s.DB.Where("owner_user_id = ? AND url = ?", u.ID, req.SourceURL).Order("id desc").First(&item).Error; err == nil {
 			req.Title = firstNonEmptyText(req.Title, item.Title)
 			req.Summary = firstNonEmptyText(req.Summary, item.Description)
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			FailWithError(c, http.StatusServiceUnavailable, "读取采集作品失败", err)
+			return
 		}
 	}
 	model, custom, _, err := s.resolveStudioModel(u.ID, "platform", "", "article")
@@ -752,7 +803,11 @@ func (s *Server) AnalyzeClone(c *gin.Context) {
 		"targetPlatform": req.TargetPlatform,
 		"imageCount":     req.ImageCount,
 	}
-	paramsJSON, _ := json.Marshal(params)
+	paramsJSON, err := json.Marshal(params)
+	if err != nil {
+		FailWithError(c, 500, "解析参数序列化失败", err)
+		return
+	}
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		title = req.SourceURL
@@ -778,13 +833,19 @@ func (s *Server) AnalyzeClone(c *gin.Context) {
 		if errors.Is(err, errInsufficientCredits) {
 			Fail(c, 400, "可用积分不足")
 		} else {
-			Fail(c, 500, "解析任务创建失败："+err.Error())
+			FailWithError(c, 500, "解析任务创建失败", err)
 		}
 		return
 	}
-	s.DB.First(&job, job.ID)
+	if err := s.DB.First(&job, job.ID).Error; err != nil {
+		FailWithError(c, 500, "解析任务已创建，但读取任务详情失败", err)
+		return
+	}
 	var user models.User
-	s.DB.First(&user, u.ID)
+	if err := s.DB.First(&user, u.ID).Error; err != nil {
+		FailWithError(c, 500, "解析任务已创建，但读取积分余额失败", err)
+		return
+	}
 	OK(c, gin.H{"job": job, "user": user, "creditsCharged": credits})
 }
 
@@ -800,13 +861,13 @@ func (s *Server) ListCloneRecords(c *gin.Context) {
 	query := s.DB.Model(&models.StudioJob{}).Where("owner_user_id = ? AND tool = ?", ownerID, "clone_"+mode)
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
-		Fail(c, 500, "读取复刻记录失败")
+		FailWithError(c, 500, "读取复刻记录失败", err)
 		return
 	}
 	page = max(1, min(page, int((total+pageSize-1)/pageSize)))
 	var jobs []models.StudioJob
 	if err := query.Order("id desc").Offset((page - 1) * pageSize).Limit(pageSize).Find(&jobs).Error; err != nil {
-		Fail(c, 500, "读取复刻记录失败")
+		FailWithError(c, 500, "读取复刻记录失败", err)
 		return
 	}
 	var completedIDs []uint
@@ -820,7 +881,7 @@ func (s *Server) ListCloneRecords(c *gin.Context) {
 		var assets []models.Asset
 		if err := s.DB.Where("owner_user_id = ? AND job_id IN ?", ownerID, completedIDs).
 			Order("id asc").Find(&assets).Error; err != nil {
-			Fail(c, 500, "读取复刻产物失败")
+			FailWithError(c, 500, "读取复刻产物失败", err)
 			return
 		}
 		s.resolveAssetURLs(assets)
@@ -865,7 +926,7 @@ type cloneRenderReq struct {
 func (s *Server) RenderClone(c *gin.Context) {
 	var req cloneRenderReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "复刻任务请求参数格式错误")
 		return
 	}
 	u := CurrentUser(c)
@@ -886,19 +947,13 @@ func (s *Server) RenderClone(c *gin.Context) {
 		Fail(c, 400, err.Error())
 		return
 	}
-	resolvedModelID := req.ModelID
-	if model != nil {
-		resolvedModelID = model.ModelID
-	} else if custom != nil {
-		resolvedModelID = customModelName(req.ModelID, custom.Models)
-	}
-	if err := s.prepareCloneRender(u.ID, &req, mode, protocol, resolvedModelID); err != nil {
+	if err := s.prepareCloneRender(u.ID, &req, mode, protocol, model.ModelID); err != nil {
 		Fail(c, 400, err.Error())
 		return
 	}
 	submitted, err := s.submittedCloneRender(u.ID, uint(numberAsInt(req.Params["analysisJobId"])), mode)
 	if err != nil {
-		Fail(c, 500, "核对已有复刻任务失败，请刷新后重试")
+		FailWithError(c, 500, "核对已有复刻任务失败，请刷新后重试", err)
 		return
 	}
 	if submitted != nil {
@@ -912,25 +967,20 @@ func (s *Server) RenderClone(c *gin.Context) {
 	if err := s.DB.Model(&models.WorkflowRun{}).
 		Where("owner_user_id = ? AND analysis_job_id = ?", u.ID, numberAsInt(req.Params["analysisJobId"])).
 		Count(&workflowAnalyses).Error; err != nil {
-		Fail(c, 500, "核对复刻流水线失败，请稍后重试")
+		FailWithError(c, 500, "核对复刻流水线失败，请稍后重试", err)
 		return
 	}
 	if workflowAnalyses > 0 {
 		Fail(c, 409, "此解析由自动化流水线提交，请在流水线运行记录中查看")
 		return
 	}
-	unit := int64(0)
+	unit := modelUnitCredits(model, firstText(req.Params["resolution"]))
 	label := req.ModelLabel
-	if model != nil {
-		unit = modelUnitCredits(model, firstText(req.Params["resolution"]))
-		if label == "" {
-			label = model.DisplayName
-		}
-	} else if custom != nil && label == "" {
-		label = custom.DisplayName + " · " + custom.Models
+	if label == "" {
+		label = model.DisplayName
 	}
 	estimated := unit
-	if model != nil && model.Unit == "秒" {
+	if model.Unit == "秒" {
 		estimated = unit * int64(req.Duration)
 	} else {
 		estimated = unit * int64(req.Count)
@@ -944,6 +994,9 @@ func (s *Server) RenderClone(c *gin.Context) {
 		modelSource = "platform"
 	}
 	paramsCopy := req.Params
+	if paramsCopy == nil {
+		paramsCopy = map[string]interface{}{}
+	}
 	paramsCopy["count"] = req.Count
 	paramsCopy["duration"] = req.Duration
 	paramsCopy["title"] = strings.TrimSpace(req.Title)
@@ -953,9 +1006,16 @@ func (s *Server) RenderClone(c *gin.Context) {
 		var product models.Product
 		if err := s.DB.Select("name").Where("id = ? AND owner_user_id = ?", productID, u.ID).First(&product).Error; err == nil {
 			paramsCopy["productName"] = product.Name
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			FailWithError(c, http.StatusServiceUnavailable, "读取商品资料失败", err)
+			return
 		}
 	}
-	paramsJSON, _ := json.Marshal(paramsCopy)
+	paramsJSON, err := json.Marshal(paramsCopy)
+	if err != nil {
+		FailWithError(c, 500, "复刻参数序列化失败", err)
+		return
+	}
 	job := models.StudioJob{
 		OwnerUserID: u.ID, Tool: "clone_" + mode, ToolName: "爆款复刻",
 		ModelSource: modelSource, ModelID: req.ModelID, ModelLabel: label,
@@ -969,7 +1029,7 @@ func (s *Server) RenderClone(c *gin.Context) {
 	if custom != nil {
 		job.ModelSource = "custom"
 		job.UserProviderID = custom.ID
-		job.ModelID = customModelName(req.ModelID, custom.Models)
+		job.ModelID = model.ModelID
 	}
 	err = s.DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(&job).Error; err != nil {
@@ -986,14 +1046,20 @@ func (s *Server) RenderClone(c *gin.Context) {
 		if errors.Is(err, errInsufficientCredits) {
 			Fail(c, 400, "可用积分不足")
 		} else {
-			Fail(c, 500, "复刻任务创建失败")
+			FailWithError(c, 500, "复刻任务创建失败", err)
 		}
 		return
 	}
 	if req.DraftID > 0 {
-		s.DB.Model(&models.CloneDraft{}).Where("id = ? AND owner_user_id = ?", req.DraftID, u.ID).Update("status", "queued")
+		if err := s.DB.Model(&models.CloneDraft{}).Where("id = ? AND owner_user_id = ?", req.DraftID, u.ID).Update("status", "queued").Error; err != nil {
+			FailWithError(c, 500, "复刻任务已提交，但草稿状态更新失败", err)
+			return
+		}
 	}
 	var user models.User
-	s.DB.First(&user, u.ID)
+	if err := s.DB.First(&user, u.ID).Error; err != nil {
+		FailWithError(c, 500, "复刻任务已提交，但读取积分余额失败", err)
+		return
+	}
 	OK(c, gin.H{"job": job, "user": user})
 }

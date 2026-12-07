@@ -3,7 +3,7 @@ import { ProofMarkIcon } from './icons'
 
 export function BrandIdentity() {
   const { config } = useApp()
-  const name = config?.site.name || '星芒创作 SparkStudio'
+  const name = config?.site.name || 'SparkStudio'
   const logoUrl = config?.site.logoUrl
   return (
     <>

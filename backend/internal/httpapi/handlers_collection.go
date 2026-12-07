@@ -25,7 +25,7 @@ func (s *Server) ListBatches(c *gin.Context) {
 	u := CurrentUser(c)
 	var list []models.CollectionBatch
 	if err := s.DB.Where("owner_user_id = ?", u.ID).Order("id desc").Limit(50).Find(&list).Error; err != nil {
-		Fail(c, http.StatusInternalServerError, "读取采集批次失败")
+		FailWithError(c, http.StatusInternalServerError, "读取采集批次失败", err)
 		return
 	}
 	OK(c, list)
@@ -44,7 +44,7 @@ type createBatchReq struct {
 func (s *Server) CreateBatch(c *gin.Context) {
 	var req createBatchReq
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "采集任务请求参数格式错误")
 		return
 	}
 	req.Platform = strings.TrimSpace(req.Platform)
@@ -88,7 +88,7 @@ func (s *Server) CreateBatch(c *gin.Context) {
 
 	var tk models.TikhubConfig
 	if err := s.DB.First(&tk).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		Fail(c, http.StatusServiceUnavailable, "采集配置暂不可用")
+		FailWithError(c, http.StatusServiceUnavailable, "采集配置暂不可用", err)
 		return
 	}
 	isDev := env("APP_ENV", "development") != "production"
@@ -117,13 +117,19 @@ func (s *Server) CreateBatch(c *gin.Context) {
 		if err == errInsufficientCredits {
 			Fail(c, 400, "可用积分不足")
 		} else {
-			Fail(c, 500, "采集任务提交失败："+err.Error())
+			FailWithError(c, 500, "采集任务提交失败", err)
 		}
 		return
 	}
-	s.DB.First(&batch, batch.ID)
+	if err := s.DB.First(&batch, batch.ID).Error; err != nil {
+		FailWithError(c, 500, "采集任务已提交，但读取任务详情失败", err)
+		return
+	}
 	var balance models.User
-	s.DB.First(&balance, u.ID)
+	if err := s.DB.First(&balance, u.ID).Error; err != nil {
+		FailWithError(c, 500, "采集任务已提交，但读取积分余额失败", err)
+		return
+	}
 	OK(c, gin.H{"batch": batch, "user": balance})
 }
 
@@ -141,13 +147,13 @@ func (s *Server) ListBatchItems(c *gin.Context) {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			Fail(c, http.StatusNotFound, "采集批次不存在")
 		} else {
-			Fail(c, http.StatusInternalServerError, "读取采集批次失败")
+			FailWithError(c, http.StatusInternalServerError, "读取采集批次失败", err)
 		}
 		return
 	}
 	var items []models.CollectionItem
 	if err := s.DB.Where("batch_id = ? AND owner_user_id = ?", batch.ID, u.ID).Order("heat desc, id desc").Find(&items).Error; err != nil {
-		Fail(c, http.StatusInternalServerError, "读取批次作品失败")
+		FailWithError(c, http.StatusInternalServerError, "读取批次作品失败", err)
 		return
 	}
 	OK(c, gin.H{"batch": batch, "items": items})
@@ -175,7 +181,7 @@ func (s *Server) DeleteBatch(c *gin.Context) {
 			Fail(c, http.StatusNotFound, "采集批次不存在")
 			return
 		}
-		Fail(c, 500, "删除采集批次失败")
+		FailWithError(c, 500, "删除采集批次失败", err)
 		return
 	}
 	OK(c, gin.H{"deleted": true})
@@ -199,7 +205,7 @@ func (s *Server) ListAllItems(c *gin.Context) {
 	}
 	var list []models.CollectionItem
 	if err := q.Order(sort).Limit(500).Find(&list).Error; err != nil {
-		Fail(c, http.StatusInternalServerError, "读取采集作品失败")
+		FailWithError(c, http.StatusInternalServerError, "读取采集作品失败", err)
 		return
 	}
 	OK(c, list)
@@ -228,7 +234,7 @@ func (s *Server) DeleteItem(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		Fail(c, http.StatusInternalServerError, "删除采集内容失败")
+		FailWithError(c, http.StatusInternalServerError, "删除采集内容失败", err)
 		return
 	}
 	OK(c, gin.H{"deleted": true})
@@ -237,12 +243,18 @@ func (s *Server) DeleteItem(c *gin.Context) {
 func (s *Server) ListCollectionKeywords(c *gin.Context) {
 	u := CurrentUser(c)
 	var list []models.CollectionKeyword
-	s.DB.Where("owner_user_id = ?", u.ID).Order("id desc").Limit(100).Find(&list)
+	if err := s.DB.Where("owner_user_id = ?", u.ID).Order("id desc").Limit(100).Find(&list).Error; err != nil {
+		FailWithError(c, 500, "常用关键词加载失败", err)
+		return
+	}
 	if len(list) == 0 {
 		defaults := []string{"防晒衣显瘦穿搭", "法式冷萃咖啡", "夏日香薰蜡烛", "户外露营机能夹克"}
 		for _, keyword := range defaults {
 			row := models.CollectionKeyword{OwnerUserID: u.ID, Keyword: keyword}
-			s.DB.Create(&row)
+			if err := s.DB.Create(&row).Error; err != nil {
+				FailWithError(c, 500, "默认关键词初始化失败", err)
+				return
+			}
 			list = append(list, row)
 		}
 	}
@@ -253,21 +265,28 @@ func (s *Server) CreateCollectionKeyword(c *gin.Context) {
 	var req struct {
 		Keyword string `json:"keyword"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Keyword) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
+		FailBind(c, err, "关键词保存请求参数格式错误")
+		return
+	}
+	if strings.TrimSpace(req.Keyword) == "" {
 		Fail(c, 400, "关键词不能为空")
 		return
 	}
 	u := CurrentUser(c)
 	keyword := strings.TrimSpace(req.Keyword)
 	var exists int64
-	s.DB.Model(&models.CollectionKeyword{}).Where("owner_user_id = ? AND keyword = ?", u.ID, keyword).Count(&exists)
+	if err := s.DB.Model(&models.CollectionKeyword{}).Where("owner_user_id = ? AND keyword = ?", u.ID, keyword).Count(&exists).Error; err != nil {
+		FailWithError(c, 500, "关键词重复检查失败", err)
+		return
+	}
 	if exists > 0 {
 		Fail(c, 409, "关键词已存在")
 		return
 	}
 	row := models.CollectionKeyword{OwnerUserID: u.ID, Keyword: keyword}
 	if err := s.DB.Create(&row).Error; err != nil {
-		Fail(c, 500, "关键词保存失败")
+		FailWithError(c, 500, "关键词保存失败", err)
 		return
 	}
 	OK(c, row)
@@ -276,6 +295,10 @@ func (s *Server) CreateCollectionKeyword(c *gin.Context) {
 func (s *Server) DeleteCollectionKeyword(c *gin.Context) {
 	u := CurrentUser(c)
 	res := s.DB.Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).Delete(&models.CollectionKeyword{})
+	if res.Error != nil {
+		FailWithError(c, 500, "关键词删除失败", res.Error)
+		return
+	}
 	if res.RowsAffected == 0 {
 		Fail(c, 404, "关键词不存在")
 		return
@@ -291,7 +314,7 @@ func (s *Server) AIKeywords(c *gin.Context) {
 		ModelID     string `json:"modelId"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		Fail(c, 400, "请求参数有误")
+		FailBind(c, err, "关键词提炼请求参数格式错误")
 		return
 	}
 	topic := strings.TrimSpace(req.Topic)
@@ -341,7 +364,10 @@ func (s *Server) AIKeywords(c *gin.Context) {
 		return
 	}
 	var user models.User
-	s.DB.First(&user, u.ID)
+	if err := s.DB.First(&user, u.ID).Error; err != nil {
+		FailWithError(c, 500, "关键词已提炼，但读取最新积分余额失败", err)
+		return
+	}
 	OK(c, gin.H{"keywords": out, "source": source, "creditsCharged": charged, "user": user})
 }
 

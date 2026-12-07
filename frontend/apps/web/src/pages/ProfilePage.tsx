@@ -5,7 +5,7 @@ import { useApp } from '../AppContext'
 import { UserAvatar } from '../Brand'
 import { ConfirmModal, Modal } from '../components'
 import { Select } from '../Select'
-import type { RemoteModelOption, UserProvider, WechatAccount } from '../types'
+import type { RemoteModelOption, UserProvider, UserProviderModel, WechatAccount } from '../types'
 
 const PROVIDER_PRESETS = [
   { value: 'openai', label: 'OpenAI / 兼容协议' },
@@ -75,6 +75,7 @@ export default function ProfilePage() {
   const [providerOpen, setProviderOpen] = useState(false)
   const [providerEdit, setProviderEdit] = useState<UserProvider | null>(null)
   const [providerForm, setProviderForm] = useState(EMPTY_PROVIDER)
+  const [providerModelConfigs, setProviderModelConfigs] = useState<UserProviderModel[]>([])
   const [remoteProviderModels, setRemoteProviderModels] = useState<RemoteModelOption[]>([])
   const [remoteProviderQuery, setRemoteProviderQuery] = useState('')
   const [remoteProviderOpen, setRemoteProviderOpen] = useState(false)
@@ -84,6 +85,18 @@ export default function ProfilePage() {
   const [wechatForm, setWechatForm] = useState(EMPTY_WECHAT)
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<{ type: 'provider' | 'wechat'; id: number; label: string } | null>(null)
+  const providerRequestRef = useRef<AbortController | null>(null)
+  const providerSaveRef = useRef(false)
+
+  const closeProvider = () => {
+    if (busy || providerSaveRef.current) return
+    providerRequestRef.current?.abort()
+    providerRequestRef.current = null
+    setRemoteProviderLoading(false)
+    setProviderOpen(false)
+  }
+
+  useEffect(() => () => providerRequestRef.current?.abort(), [])
 
   const load = useCallback(async () => {
     try {
@@ -115,6 +128,15 @@ export default function ProfilePage() {
   useEffect(() => () => {
     if (avatarPreviewRef.current) URL.revokeObjectURL(avatarPreviewRef.current)
   }, [])
+
+  const invalidateProviderModels = () => {
+    providerRequestRef.current?.abort()
+    providerRequestRef.current = null
+    setRemoteProviderLoading(false)
+    setRemoteProviderModels([])
+    setRemoteProviderQuery('')
+    setRemoteProviderOpen(false)
+  }
 
   if (!user) return <Navigate to="/login" replace />
 
@@ -197,17 +219,24 @@ export default function ProfilePage() {
   }
 
   const openProvider = (provider?: UserProvider) => {
+    if (providerSaveRef.current) return
+    providerRequestRef.current?.abort()
+    providerRequestRef.current = null
+    setProviderModelConfigs(provider?.modelConfigs?.length
+      ? provider.modelConfigs.map((model) => ({ ...model }))
+      : (provider?.models || '').split(',').map((model) => model.trim()).filter(Boolean)
+          .map((modelId) => ({ modelId, displayName: modelId, capability: provider?.capability || 'image' })))
     setProviderEdit(provider || null)
     setProviderForm(
-      provider
+      provider && provider.modelConfigs?.length
         ? {
             provider: provider.provider,
             displayName: provider.displayName,
             baseUrl: provider.baseUrl,
             apiKey: '',
             secretKey: '',
-            models: provider.models,
-            capability: provider.capability || 'image',
+            models: '',
+            capability: provider.modelConfigs[0].capability,
             enabled: provider.enabled,
           }
         : EMPTY_PROVIDER,
@@ -220,69 +249,160 @@ export default function ProfilePage() {
   }
 
   const visibleRemoteProviderModels = useMemo(() => {
-    const query = remoteProviderQuery.trim().toLowerCase()
-    if (!query) return remoteProviderModels
-    return remoteProviderModels.filter((model) =>
-      `${model.id} ${model.displayName || ''} ${model.ownedBy || ''}`.toLowerCase().includes(query),
-    )
+    const terms = remoteProviderQuery.split(',').map((term) => term.trim().toLowerCase()).filter(Boolean)
+    if (!terms.length) return remoteProviderModels
+    return remoteProviderModels.filter((model) => terms.some((term) =>
+      `${model.id} ${model.displayName || ''} ${model.ownedBy || ''}`.toLowerCase().includes(term),
+    ))
   }, [remoteProviderModels, remoteProviderQuery])
 
   const pullProviderModels = async () => {
+    if (remoteProviderLoading || busy) return
     if (!providerForm.baseUrl.trim()) return toast('请先填写 Base URL', 'error')
     if (!providerForm.apiKey.trim() && !providerEdit?.hasApiKey) {
       return toast('请先填写 API Key，或保存配置后再拉取已加密的模型列表', 'error')
     }
+    providerRequestRef.current?.abort()
+    const controller = new AbortController()
+    providerRequestRef.current = controller
     setRemoteProviderLoading(true)
     try {
-      const data = await post<{ models: RemoteModelOption[]; count: number }>('/profile/providers/remote-models', {
+      const data = await api<{ models: RemoteModelOption[]; count: number }>('/profile/providers/remote-models', {
+        method: 'POST',
+        signal: controller.signal,
+        body: JSON.stringify({
         providerId: providerEdit?.id || 0,
         provider: providerForm.provider,
         baseUrl: providerForm.baseUrl.trim(),
         apiKey: providerForm.apiKey.trim(),
+        }),
       })
+      if (controller.signal.aborted) return
       setRemoteProviderModels(data.models || [])
       setRemoteProviderQuery('')
       setRemoteProviderOpen(true)
-      toast(`已拉取 ${data.models?.length || 0} 个模型，点击即可填入`, 'success')
+      toast(`已拉取 ${data.models?.length || 0} 个模型，勾选后即可分配能力`, 'success')
     } catch (error) {
-      toast(error instanceof Error ? error.message : '模型列表拉取失败', 'error')
+      if (!controller.signal.aborted) toast(error instanceof Error ? error.message : '模型列表拉取失败', 'error')
     } finally {
-      setRemoteProviderLoading(false)
+      if (providerRequestRef.current === controller) {
+        providerRequestRef.current = null
+        setRemoteProviderLoading(false)
+      }
     }
   }
 
-  const selectRemoteProviderModel = (model: RemoteModelOption) => {
+  const toggleRemoteProviderModel = (model: RemoteModelOption) => {
     const inferred = inferRemoteCapability(model.id, model.capability)
-    setProviderForm((current) => ({
-      ...current,
-      models: model.id,
-      displayName: current.displayName.trim() || model.displayName?.trim() || model.id,
-      ...(inferred ? { capability: inferred.capability } : {}),
-    }))
-    setRemoteProviderOpen(false)
-    toast(`已填入「${model.displayName || model.id}」${inferred ? ` · 已识别为${inferred.label}` : '，请确认能力类型'}`, 'success')
+    setProviderModelConfigs((current) => {
+      if (current.some((item) => item.modelId === model.id)) return current.filter((item) => item.modelId !== model.id)
+      if (current.length >= 500) return current
+      return [...current, {
+          modelId: model.id,
+          displayName: model.displayName?.trim() || model.id,
+          capability: inferred?.capability || 'image',
+        }]
+    })
   }
 
+  const updateProviderModel = (index: number, values: { displayName?: string; capability?: string }) => {
+    setProviderModelConfigs((current) => current.map((model, modelIndex) => modelIndex === index ? { ...model, ...values } : model))
+  }
+
+  const addManualProviderModel = () => {
+    const modelId = providerForm.models.trim()
+    if (!modelId) return toast('请输入模型 ID', 'error')
+    if (modelId.includes(',')) return toast('请逐个添加模型 ID', 'error')
+    if (modelId.length > 120) return toast('模型 ID 不能超过 120 个字符', 'error')
+    if (providerModelConfigs.some((model) => model.modelId === modelId)) return toast('该模型已添加，可直接修改能力', 'error')
+    if (providerModelConfigs.length >= 500) return toast('最多可配置 500 个模型', 'error')
+    const inferred = inferRemoteCapability(modelId)
+    setProviderModelConfigs((current) => [...current, {
+      modelId, displayName: inferred?.label || modelId,
+      capability: inferred?.capability || providerForm.capability,
+    }])
+    setProviderForm((current) => ({ ...current, models: '' }))
+  }
+
+  const applyProviderModelCapability = (capability: string) => {
+    if (!providerModelConfigs.length) return toast('请先添加模型', 'error')
+    setProviderModelConfigs((current) => current.map((model) => ({ ...model, capability })))
+    toast(`已将 ${providerModelConfigs.length} 个模型设为${CAPABILITY_LABELS[capability]}`, 'success')
+  }
+
+  const toggleProviderModel = (modelId: string) => {
+    const existing = providerModelConfigs.find((model) => model.modelId === modelId)
+    if (existing) {
+      setProviderModelConfigs((current) => current.filter((model) => model.modelId !== modelId))
+      return
+    }
+    const remote = remoteProviderModels.find((model) => model.id === modelId)
+    if (remote) {
+      toggleRemoteProviderModel(remote)
+      return
+    }
+    setProviderModelConfigs((current) => [...current, {
+      modelId, displayName: modelId, capability: inferRemoteCapability(modelId)?.capability || providerForm.capability,
+    }])
+    setRemoteProviderQuery(modelId)
+  }
+
+  const applyCapabilityFilter = (capability: string) => {
+    if (!capability) return setRemoteProviderQuery('')
+    setRemoteProviderQuery(remoteProviderModels
+      .filter((model) => inferRemoteCapability(model.id, model.capability)?.capability === capability)
+      .map((model) => model.id).join(','))
+  }
+
+  const selectVisibleProviderModels = () => {
+    setProviderModelConfigs((current) => {
+      const next = [...current]
+      visibleRemoteProviderModels.forEach((model) => {
+        if (next.length >= 500 || next.some((item) => item.modelId === model.id)) return
+        next.push({
+          modelId: model.id,
+          displayName: model.displayName?.trim() || model.id,
+          capability: inferRemoteCapability(model.id, model.capability)?.capability || 'image',
+        })
+      })
+      return next
+    })
+  }
+
+  const providerPayload = (enabled = providerForm.enabled) => ({
+    ...providerForm,
+    displayName: providerForm.displayName.trim(),
+    baseUrl: providerForm.baseUrl.trim(),
+    models: providerModelConfigs.map((model) => model.modelId).join(','),
+    capability: providerModelConfigs[0]?.capability || providerForm.capability,
+    modelConfigs: providerModelConfigs,
+    enabled,
+  })
+
   const saveProvider = async () => {
+    if (providerSaveRef.current || busy) return
     if (!providerForm.displayName.trim()) return toast('供应商名称不能为空', 'error')
     if (!providerForm.baseUrl.trim()) return toast('Base URL 不能为空', 'error')
-    if (!providerForm.models.trim()) return toast('请填写至少一个模型 ID', 'error')
+    if (!providerModelConfigs.length) return toast('请拉取或手动添加至少一个模型', 'error')
+    if (providerModelConfigs.some((model) => !model.modelId.trim() || !CAPABILITY_LABELS[model.capability])) {
+      return toast('请为每个模型填写 ID 并选择能力类型', 'error')
+    }
+    if (!providerEdit && !providerForm.apiKey.trim()) return toast('请先填写 API Key', 'error')
+    providerSaveRef.current = true
     setBusy(true)
     try {
-      const body = {
-        ...providerForm,
-        displayName: providerForm.displayName.trim(),
-        baseUrl: providerForm.baseUrl.trim(),
-        models: providerForm.models.trim(),
-      }
+      const body = providerPayload()
       if (providerEdit) await put(`/profile/providers/${providerEdit.id}`, body)
       else await post('/profile/providers', body)
+      const catalog = await api<{ custom: unknown[] }>('/models/catalog').catch(() => null)
+      window.dispatchEvent(new CustomEvent('sparkstudio:models-updated'))
       await load()
       setProviderOpen(false)
-      toast(providerEdit ? '自有模型配置已更新' : '自有模型已接入，密钥已加密保存', 'success')
+      toast(catalog ? '模型配置已保存，创作台已同步更新' : '模型配置已保存；创作台将在下次加载时同步', catalog ? 'success' : 'default')
     } catch (error) {
       toast(error instanceof Error ? error.message : '自有模型保存失败', 'error')
     } finally {
+      providerSaveRef.current = false
       setBusy(false)
     }
   }
@@ -340,18 +460,15 @@ export default function ProfilePage() {
   const toggleProvider = async (provider: UserProvider) => {
     try {
       await put(`/profile/providers/${provider.id}`, {
-        provider: provider.provider,
-        displayName: provider.displayName,
-        baseUrl: provider.baseUrl,
-        apiKey: '',
-        secretKey: '',
+        ...providerPayload(!provider.enabled),
         models: provider.models,
         capability: provider.capability,
-        enabled: !provider.enabled,
+        modelConfigs: provider.modelConfigs,
+        apiKey: '',
+        secretKey: '',
       })
-      setProviders((current) =>
-        current.map((item) => (item.id === provider.id ? { ...item, enabled: !provider.enabled } : item)),
-      )
+      window.dispatchEvent(new CustomEvent('sparkstudio:models-updated'))
+      await load()
       toast(provider.enabled ? '自有模型配置已停用' : '自有模型配置已启用', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '切换模型状态失败', 'error')
@@ -524,13 +641,12 @@ export default function ProfilePage() {
                 </div>
                 <div className="help-text" style={{ wordBreak: 'break-all' }}>{provider.baseUrl}</div>
                 <div className="chip-row" style={{ marginTop: 4 }}>
-                  {provider.models
-                    .split(',')
-                    .map((model) => model.trim())
-                    .filter(Boolean)
+                  {(provider.modelConfigs?.length ? provider.modelConfigs : provider.models.split(',')
+                    .map((model) => model.trim()).filter(Boolean)
+                    .map((modelId) => ({ modelId, displayName: modelId, capability: provider.capability })))
                     .map((model) => (
-                      <span key={model} className="badge">
-                        {model} ({CAPABILITY_LABELS[provider.capability] || provider.capability})
+                      <span key={model.modelId} className="badge">
+                        {model.modelId} ({CAPABILITY_LABELS[model.capability] || model.capability})
                       </span>
                     ))}
                 </div>
@@ -566,15 +682,17 @@ export default function ProfilePage() {
       </div>
 
       <Modal
+        wide
+        closeDisabled={busy || remoteProviderLoading}
         open={providerOpen}
         title={providerEdit ? '编辑自有大模型供应商' : '新增自有大模型供应商'}
-        onClose={() => setProviderOpen(false)}
+        onClose={closeProvider}
         footer={
           <>
-            <button type="button" className="btn btn-outline" onClick={() => setProviderOpen(false)}>
+            <button type="button" className="btn btn-outline" onClick={closeProvider} disabled={busy}>
               取消
             </button>
-            <button type="button" className="btn btn-accent" onClick={() => void saveProvider()} disabled={busy}>
+            <button type="button" className="btn btn-accent" onClick={() => void saveProvider()} disabled={busy || remoteProviderLoading}>
               {busy ? '保存中…' : '保存配置'}
             </button>
           </>
@@ -587,8 +705,14 @@ export default function ProfilePage() {
               className="select"
               value={providerForm.provider}
               onChange={(event) => {
-                setProviderForm((current) => ({ ...current, provider: event.target.value }))
-                setRemoteProviderOpen(false)
+                const provider = event.target.value
+                const presets = ['https://api.openai.com/v1', 'https://generativelanguage.googleapis.com/v1beta', 'https://ark.cn-beijing.volces.com/api/v3', 'https://dashscope.aliyuncs.com/compatible-mode/v1']
+                const baseUrl = provider === 'google' ? 'https://generativelanguage.googleapis.com/v1beta'
+                  : provider === 'volcengine' ? 'https://ark.cn-beijing.volces.com/api/v3'
+                  : provider === 'aliyun' ? 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+                  : 'https://api.openai.com/v1'
+                setProviderForm((current) => ({ ...current, provider, baseUrl: !current.baseUrl.trim() || presets.includes(current.baseUrl.trim()) ? baseUrl : current.baseUrl }))
+                invalidateProviderModels()
               }}
             >
               {PROVIDER_PRESETS.map((preset) => (
@@ -610,68 +734,87 @@ export default function ProfilePage() {
             value={providerForm.baseUrl}
             onChange={(event) => {
               setProviderForm((current) => ({ ...current, baseUrl: event.target.value }))
-              setRemoteProviderOpen(false)
+              invalidateProviderModels()
             }}
             placeholder="https://api.openai.com/v1"
           />
         </div>
         <div className="field">
           <span className="field-label">
-            <span>模型 ID（多个用英文逗号分隔）</span>
+            <span>模型 ID</span>
             <button
               type="button"
               className="field-link-button"
               onClick={() => void pullProviderModels()}
-              disabled={remoteProviderLoading}
+              disabled={remoteProviderLoading || busy}
             >
               {remoteProviderLoading ? '拉取中…' : remoteProviderModels.length ? '重新拉取模型列表' : '拉取模型列表'}
             </button>
           </span>
-          <input
-            className="input tabular"
-            value={providerForm.models}
-            onChange={(event) => {
-              setProviderForm((current) => ({ ...current, models: event.target.value }))
-              setRemoteProviderOpen(false)
-            }}
-            placeholder="gpt-image-1, gpt-4.1-mini"
-          />
-          <span className="help-text">可直接读取当前接口的模型列表，也可手动填写模型 ID。</span>
+          <div className="provider-model-input">
+            <input
+              className="input tabular"
+              value={providerForm.models}
+              onChange={(event) => setProviderForm((current) => ({ ...current, models: event.target.value }))}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  addManualProviderModel()
+                }
+              }}
+              placeholder="输入一个模型 ID，如 gpt-image-1"
+              aria-label="手动输入模型 ID"
+              maxLength={120}
+              disabled={busy}
+            />
+            <button type="button" className="btn btn-outline" onClick={addManualProviderModel} disabled={busy || !providerForm.models.trim()}>添加</button>
+          </div>
+          <span className="help-text">拉取列表后勾选模型，或逐个手动添加；每个模型的能力可分别设置。</span>
         </div>
-        {remoteProviderOpen ? (
+        {remoteProviderOpen || remoteProviderLoading ? (
           <div className="remote-model-panel">
             <div className="remote-model-toolbar">
               <div>
                 <strong>接口可用模型</strong>
-                <span className="help-text">已读取 {remoteProviderModels.length} 个，选择后自动带入名称与能力类型</span>
+                <span className="help-text">{remoteProviderLoading ? '正在使用当前接口密钥读取模型…' : `已读取 ${remoteProviderModels.length} 个，可多选并修改能力`}</span>
               </div>
-              <button type="button" className="btn btn-outline btn-sm" onClick={() => setRemoteProviderOpen(false)}>
+              <button type="button" className="btn btn-outline btn-sm" onClick={() => setRemoteProviderOpen(false)} disabled={remoteProviderLoading}>
                 收起
               </button>
             </div>
-            <input
-              className="input"
-              value={remoteProviderQuery}
-              onChange={(event) => setRemoteProviderQuery(event.target.value)}
-              placeholder="搜索模型 ID 或名称"
-              aria-label="搜索接口模型"
-            />
-            <div className="remote-model-list">
-              {visibleRemoteProviderModels.length ? visibleRemoteProviderModels.map((model) => {
-                const selected = providerForm.models.split(',').map((item) => item.trim()).includes(model.id)
+            <div className="provider-model-filters">
+              <input
+                className="input"
+                value={remoteProviderQuery}
+                onChange={(event) => setRemoteProviderQuery(event.target.value)}
+                placeholder="搜索模型 ID 或名称"
+                aria-label="搜索接口模型"
+                disabled={remoteProviderLoading}
+              />
+              <Select className="select" value="" onChange={(event) => applyCapabilityFilter(event.target.value)} aria-label="按能力筛选模型" disabled={remoteProviderLoading}>
+                <option value="">全部能力</option>
+                {Object.entries(CAPABILITY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </Select>
+              <button type="button" className="btn btn-outline" onClick={selectVisibleProviderModels} disabled={remoteProviderLoading || !visibleRemoteProviderModels.length}>选择当前结果</button>
+            </div>
+            <div className="remote-model-list provider-model-list" aria-busy={remoteProviderLoading}>
+              {remoteProviderLoading ? <div className="remote-model-empty" role="status">正在拉取模型列表，请稍候…</div> :
+              visibleRemoteProviderModels.length ? visibleRemoteProviderModels.map((model) => {
+                const selected = providerModelConfigs.some((item) => item.modelId === model.id)
+                const inferred = inferRemoteCapability(model.id, model.capability)
                 return (
-                  <button
+                  <label
                     key={model.id}
-                    type="button"
+                    htmlFor={`provider-model-${model.id}`}
                     className={`remote-model-option ${selected ? 'selected' : ''}`}
-                    onClick={() => selectRemoteProviderModel(model)}
                   >
+                    <input id={`provider-model-${model.id}`} type="checkbox" checked={selected} onChange={() => toggleRemoteProviderModel(model)} aria-label={`选择模型 ${model.id}`} />
                     <span className="remote-model-copy">
                       <strong>{model.displayName || model.id}</strong>
                       <span>{model.id}{model.ownedBy ? ` · ${model.ownedBy}` : ''}</span>
                     </span>
-                    <span className={`badge ${selected ? 'badge-accent' : ''}`}>{selected ? '已填入' : '选择'}</span>
-                  </button>
+                    <span className={`badge ${selected ? 'badge-accent' : ''}`}>{selected ? '已选择' : inferred?.label || '待分配'}</span>
+                  </label>
                 )
               }) : <div className="remote-model-empty">没有匹配的模型，请调整搜索词或手动填写模型 ID。</div>}
             </div>
@@ -686,7 +829,7 @@ export default function ProfilePage() {
               value={providerForm.apiKey}
               onChange={(event) => {
                 setProviderForm((current) => ({ ...current, apiKey: event.target.value }))
-                setRemoteProviderOpen(false)
+                invalidateProviderModels()
               }}
               placeholder={providerEdit?.hasApiKey ? '********（已配置）' : 'sk-...'}
             />
@@ -696,21 +839,47 @@ export default function ProfilePage() {
             <input className="input" type="password" value={providerForm.secretKey} onChange={(event) => setProviderForm((current) => ({ ...current, secretKey: event.target.value }))} placeholder={providerEdit?.hasSecretKey ? '********（已配置）' : '可选'} />
           </div>
         </div>
-        <div className="grid-2">
-          <div className="field">
-            <span className="field-label">模型能力</span>
-            <Select className="select" value={providerForm.capability} onChange={(event) => setProviderForm((current) => ({ ...current, capability: event.target.value }))}>
-              <option value="image">图片生成</option>
-              <option value="video">视频生成</option>
-              <option value="understanding">理解 / 文案</option>
+        <section className="provider-models-config" aria-label="已添加模型与能力">
+          <div className="provider-models-heading">
+            <div>
+              <strong>模型能力分配</strong>
+              <span className="help-text" role="status">已添加 {providerModelConfigs.length} 个模型 · 保存后同步到创作台</span>
+            </div>
+            <Select className="select" value="" onChange={(event) => applyProviderModelCapability(event.target.value)} disabled={busy || !providerModelConfigs.length} aria-label="批量设置模型能力">
+              <option value="">批量设置能力</option>
+              {Object.entries(CAPABILITY_LABELS).map(([value, label]) => <option key={value} value={value}>全部设为{label}</option>)}
             </Select>
           </div>
-          <div className="switch-row" style={{ alignSelf: 'end' }}>
+          <div className="provider-model-chips">
+            {providerModelConfigs.map((model) => (
+              <button key={model.modelId} type="button" className={`provider-model-chip ${remoteProviderQuery.split(',').map((term) => term.trim()).includes(model.modelId) ? 'selected' : ''}`} onClick={() => toggleProviderModel(model.modelId)} disabled={busy}>
+                <span>{model.modelId}</span>
+                <small>{CAPABILITY_LABELS[model.capability]}</small>
+              </button>
+            ))}
+          </div>
+          {providerModelConfigs.length ? (
+            <div className="provider-model-assignments">
+              {providerModelConfigs.map((model, index) => (
+                <div className="provider-model-assignment" key={model.modelId}>
+                  <code title={model.modelId}>{model.modelId}</code>
+                  <input className="input" value={model.displayName} maxLength={120} onChange={(event) => updateProviderModel(index, { displayName: event.target.value })} placeholder="模型显示名称" aria-label={`${model.modelId} 的显示名称`} disabled={busy} />
+                  <Select className="select" value={model.capability} onChange={(event) => updateProviderModel(index, { capability: event.target.value })} aria-label={`${model.modelId} 的能力类型`} disabled={busy}>
+                    {Object.entries(CAPABILITY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </Select>
+                  <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setProviderModelConfigs((current) => current.filter((_, modelIndex) => modelIndex !== index))} disabled={busy}>移除</button>
+                </div>
+              ))}
+            </div>
+          ) : <div className="remote-model-empty">尚未添加模型。请先拉取模型列表或手动输入模型 ID。</div>}
+        </section>
+        <div className="switch-row">
+          <div>
             <div>
               <strong>启用配置</strong>
               <div className="help-text">停用后不会出现在模型下拉框</div>
             </div>
-            <button type="button" className={`toggle-pill ${providerForm.enabled ? 'on' : ''}`} onClick={() => setProviderForm((current) => ({ ...current, enabled: !current.enabled }))} aria-label="切换自有模型启用" />
+            <button type="button" className={`toggle-pill ${providerForm.enabled ? 'on' : ''}`} onClick={() => setProviderForm((current) => ({ ...current, enabled: !current.enabled }))} aria-label="切换自有模型启用" disabled={busy} />
           </div>
         </div>
         <div className="help-text">安全提示：Base URL 指向公网域名；服务端会拒绝回环、内网地址和 HTTP 协议（开发环境例外）。</div>

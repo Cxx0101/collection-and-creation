@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -174,12 +175,12 @@ func (s *Server) MediaFile(c *gin.Context) {
 	ctx := c.Request.Context()
 	engine, err := s.storageEngine()
 	if err != nil {
-		Fail(c, http.StatusServiceUnavailable, "对象存储暂不可用")
+		FailWithError(c, http.StatusServiceUnavailable, "对象存储暂不可用", err)
 		return
 	}
 	reader, err := engine.Open(ctx, key)
 	if err != nil {
-		Fail(c, http.StatusNotFound, "文件不存在或对象存储不可用")
+		FailWithError(c, http.StatusNotFound, "文件不存在或对象存储不可用", err)
 		return
 	}
 	defer reader.Close()
@@ -208,6 +209,7 @@ func (s *Server) MediaFile(c *gin.Context) {
 	}
 	if _, err := io.Copy(c.Writer, reader); err != nil && !errors.Is(err, context.Canceled) {
 		_ = c.Error(err)
+		log.Printf("media stream failed for %s: %v", key, err)
 	}
 }
 

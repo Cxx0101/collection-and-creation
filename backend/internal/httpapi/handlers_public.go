@@ -1,18 +1,27 @@
 package httpapi
 
 import (
-	"strings"
+	"errors"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 
 	"sparkstudio/backend/internal/models"
 )
 
 func (s *Server) PublicConfig(c *gin.Context) {
+	ctx := c.Request.Context()
 	var packages []models.CreditPackage
-	s.DB.Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&packages)
+	if err := s.DB.WithContext(ctx).Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&packages).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "公开套餐配置加载失败", err)
+		return
+	}
 	var providers []models.ProviderConfig
-	s.DB.Preload("Models").Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&providers)
+	if err := s.DB.WithContext(ctx).Preload("Models").Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&providers).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "公开模型配置加载失败", err)
+		return
+	}
 	modelsOut := make([]gin.H, 0)
 	for _, p := range providers {
 		for _, m := range p.Models {
@@ -30,7 +39,10 @@ func (s *Server) PublicConfig(c *gin.Context) {
 		}
 	}
 	var tk models.TikhubConfig
-	s.DB.First(&tk)
+	if err := s.DB.WithContext(ctx).First(&tk).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		FailWithError(c, http.StatusServiceUnavailable, "公开采集配置加载失败", err)
+		return
+	}
 	basePrice := tk.CreditsPerPage
 	if basePrice <= 0 {
 		basePrice = 10
@@ -46,6 +58,11 @@ func (s *Server) PublicConfig(c *gin.Context) {
 	if fyepayReady {
 		provider = "fyepay"
 	}
+	site, err := publicSiteBranding(s.DB.WithContext(ctx))
+	if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "公开站点品牌加载失败", err)
+		return
+	}
 	OK(c, gin.H{
 		"registration": gin.H{
 			"enabled":      s.SettingBool("registration.enabled", true),
@@ -53,7 +70,7 @@ func (s *Server) PublicConfig(c *gin.Context) {
 			"giftCredits":  s.SettingInt("registration.giftCredits", 100),
 			"contactAdmin": s.Setting("registration.contactAdmin", "请联系管理员重置密码。"),
 		},
-		"site":     publicSiteBranding(s.DB.WithContext(c.Request.Context())),
+		"site":     site,
 		"packages": packages,
 		"models":   modelsOut,
 		"collection": gin.H{
@@ -75,14 +92,20 @@ func (s *Server) PublicConfig(c *gin.Context) {
 
 func (s *Server) ListPublicPackages(c *gin.Context) {
 	var list []models.CreditPackage
-	s.DB.Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&list)
+	if err := s.DB.Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&list).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "充值套餐加载失败", err)
+		return
+	}
 	OK(c, list)
 }
 
 func (s *Server) ModelCatalog(c *gin.Context) {
 	u := CurrentUser(c)
 	var providers []models.ProviderConfig
-	s.DB.Preload("Models").Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&providers)
+	if err := s.DB.Preload("Models").Where("enabled = ?", true).Order("sort_order asc, id asc").Find(&providers).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "平台模型目录加载失败", err)
+		return
+	}
 	platform := make([]gin.H, 0)
 	for _, p := range providers {
 		for _, m := range p.Models {
@@ -100,19 +123,19 @@ func (s *Server) ModelCatalog(c *gin.Context) {
 		}
 	}
 	var custom []models.UserProviderConfig
-	s.DB.Where("owner_user_id = ? AND enabled = ?", u.ID, true).Find(&custom)
+	if err := s.DB.Where("owner_user_id = ? AND enabled = ?", u.ID, true).Order("id asc").Find(&custom).Error; err != nil {
+		FailWithError(c, 500, "自有模型目录加载失败", err)
+		return
+	}
 	customOut := make([]gin.H, 0)
 	for _, p := range custom {
-		for _, rawModel := range strings.Split(p.Models, ",") {
-			modelID := strings.TrimSpace(rawModel)
-			if modelID == "" {
-				continue
-			}
+		for _, model := range userProviderModels(p) {
+			option := userProviderStudioModel(p, model)
 			customOut = append(customOut, gin.H{
 				"id": p.ID, "provider": p.Provider, "providerName": p.DisplayName,
-				"modelId": modelID, "displayName": p.DisplayName + " · " + modelID,
-				"capability": p.Capability, "unit": unitForCapability(p.Capability), "credits": 0,
-				"value": "custom:" + itoa(p.ID) + ":" + modelID, "source": "custom",
+				"modelId": option.ModelID, "displayName": option.DisplayName,
+				"capability": option.Capability, "unit": option.Unit, "credits": option.Credits,
+				"value": "custom:" + itoa(p.ID) + ":" + option.ModelID, "source": "custom",
 			})
 		}
 	}

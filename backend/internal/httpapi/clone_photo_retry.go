@@ -20,7 +20,11 @@ func (s *Server) RetryClonePhotoCaption(c *gin.Context) {
 	var request struct {
 		Revision int `json:"revision"`
 	}
-	if err := c.ShouldBindJSON(&request); err != nil || request.Revision < 0 {
+	if err := c.ShouldBindJSON(&request); err != nil {
+		FailBind(c, err, "重写参数格式错误")
+		return
+	}
+	if request.Revision < 0 {
 		Fail(c, 400, "重写参数无效")
 		return
 	}
@@ -64,7 +68,7 @@ func (s *Server) RetryClonePhotoCaption(c *gin.Context) {
 	case errors.Is(err, errCloneCaptionUnavailable):
 		Fail(c, 409, err.Error())
 	case err != nil:
-		Fail(c, 500, "重写任务提交失败")
+		FailWithError(c, 500, "重写任务提交失败", err)
 	default:
 		OK(c, gin.H{"id": id})
 	}

@@ -136,11 +136,19 @@ func TestSMSCodeUsesOnlyLatestRecordAndLimitsGuesses(t *testing.T) {
 		saveReadinessFixture(t, db, &code)
 	}
 	for attempt := 0; attempt < 5; attempt++ {
-		if server.consumeCode(phone, "register", "234567") {
+		valid, err := server.consumeCode(phone, "register", "234567")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if valid {
 			t.Fatal("previous code was accepted")
 		}
 	}
-	if server.consumeCode(phone, "register", "345678") {
+	valid, err := server.consumeCode(phone, "register", "345678")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valid {
 		t.Fatal("latest code was accepted after five failed guesses")
 	}
 }

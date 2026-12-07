@@ -1,34 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api, del } from '../api'
 import { useApp } from '../AppContext'
 import { ConfirmModal } from '../components'
 import { BrandIdentity, UserAvatar } from '../Brand'
 import type { StudioJob } from '../types'
-import {
-  CloneIcon,
-  DownloadIcon,
-  FolderIcon,
-  GridIcon,
-  PulseIcon,
-  SearchIcon,
-  SparkIcon,
-  StudioIcon,
-  WalletIcon,
-} from '../icons'
-
-const NAV_ITEMS = [
-  { id: 'home', label: '广场', to: '/', icon: GridIcon },
-  { id: 'inspiration', label: '灵感', to: '/inspiration', icon: SparkIcon },
-  { id: 'collect', label: '采集', to: '/collect', icon: DownloadIcon },
-  { id: 'studio', label: '创作', to: '/studio', icon: StudioIcon },
-  { id: 'clone', label: '复刻', to: '/clone', icon: CloneIcon },
-  { id: 'library', label: '资产', to: '/library', icon: FolderIcon },
-]
-
-function navClass({ isActive }: { isActive: boolean }, base: string) {
-  return `${base} ${isActive ? 'active' : ''}`
-}
+import { PulseIcon, SearchIcon, WalletIcon } from '../icons'
+import { navClass, WorkspaceNav } from './WorkspaceNav'
 
 function statusLabel(status: string) {
   return (
@@ -50,6 +28,7 @@ function canDeleteJob(status: string) {
 export default function AppLayout({ children }: { children?: ReactNode }) {
   const { user, logout, refreshUser, toast } = useApp()
   const navigate = useNavigate()
+  const location = useLocation()
   const [search, setSearch] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [jobs, setJobs] = useState<StudioJob[]>([])
@@ -78,6 +57,10 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
     const timer = window.setInterval(() => void loadJobs(), 10_000)
     return () => window.clearInterval(timer)
   }, [loadJobs])
+
+  useEffect(() => {
+    if (location.state?.openTaskDrawer === true) setDrawerOpen(true)
+  }, [location.key, location.state])
 
   useEffect(() => {
     if (!drawerOpen) return
@@ -136,17 +119,7 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
           />
         </div>
 
-        <nav className="sidebar-nav" aria-label="主导航">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon
-            return (
-              <NavLink key={item.id} to={item.to} end={item.to === '/'} className={(state) => navClass(state, 'rail-item')}>
-                <Icon size={18} />
-                <span className="rail-label">{item.label}</span>
-              </NavLink>
-            )
-          })}
-        </nav>
+        <WorkspaceNav />
 
         <div className="rail-group">
           <span className="rail-group-label">工作台</span>
@@ -192,17 +165,7 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
         </div>
       </header>
 
-      <nav className="mobile-tabs" aria-label="移动端主导航">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon
-          return (
-            <NavLink key={item.id} to={item.to} end={item.to === '/'} className={(state) => navClass(state, 'mobile-tab-btn')}>
-              <Icon size={18} />
-              <span>{item.label}</span>
-            </NavLink>
-          )
-        })}
-      </nav>
+      <WorkspaceNav mobile />
 
       <main className="main-wrap">
         <div className="container">{children ?? <Outlet context={{ openTasks }} />}</div>

@@ -9,6 +9,10 @@ import { Select } from '../Select'
 import type { Asset, CloneDraft, CollectionItem, ModelCatalog, ModelOption, Product, StudioJob } from '../types'
 import { PLATFORM_LABELS, parseJobParams, type CloneMode } from './CloneHistory'
 
+const MAX_PRODUCT_IMAGES = 8
+const MAX_PRODUCT_IMAGE_BYTES = 20 * 1024 * 1024
+const PRODUCT_IMAGE_ACCEPT = '.jpg,.jpeg,.png,.webp,.gif'
+
 type Scene = {
   index: number
   time: string
@@ -293,6 +297,9 @@ function CloneWorkbench() {
   const [productOpen, setProductOpen] = useState(false)
   const [savingProduct, setSavingProduct] = useState(false)
   const [productForm, setProductForm] = useState({ name: '', description: '', seed: 0 })
+  const [productImages, setProductImages] = useState<Asset[]>([])
+  const [uploadingProductImages, setUploadingProductImages] = useState(false)
+  const productBusy = savingProduct || uploadingProductImages
 
   const selectedProduct =
     productId === null ? null : products.find((product) => product.id === productId) || products[0] || null
@@ -345,6 +352,14 @@ function CloneWorkbench() {
       setReady(true)
     }
   }, [toast])
+
+  useEffect(() => {
+    const refreshModels = () => {
+      void api<ModelCatalog>('/models/catalog').then(setCatalog).catch(() => {})
+    }
+    window.addEventListener('sparkstudio:models-updated', refreshModels)
+    return () => window.removeEventListener('sparkstudio:models-updated', refreshModels)
+  }, [])
 
   useEffect(() => {
     if (incoming.reuseRecord) {
@@ -487,7 +502,39 @@ function CloneWorkbench() {
     window.open(effectiveSourceUrl, '_blank', 'noopener,noreferrer')
   }
 
+  const uploadProductImages = async (files: File[]) => {
+    if (productBusy || !files.length) return
+    if (productImages.length + files.length > MAX_PRODUCT_IMAGES) {
+      toast(`最多添加 ${MAX_PRODUCT_IMAGES} 张商品参考图，本次还可选择 ${MAX_PRODUCT_IMAGES - productImages.length} 张`, 'error')
+      return
+    }
+    const oversized = files.find((file) => file.size > MAX_PRODUCT_IMAGE_BYTES)
+    if (oversized) {
+      toast(`「${oversized.name}」超过 20 MB，请压缩后再上传`, 'error')
+      return
+    }
+    const unsupported = files.find((file) => !/\.(jpe?g|png|webp|gif)$/i.test(file.name))
+    if (unsupported) {
+      toast(`「${unsupported.name}」格式不支持，请选择 JPG、PNG、WebP 或 GIF`, 'error')
+      return
+    }
+    setUploadingProductImages(true)
+    try {
+      for (const file of files) {
+        const form = new FormData()
+        form.append('file', file)
+        const image = await api<Asset>('/assets/upload', { method: 'POST', body: form })
+        setProductImages((current) => [...current, image])
+      }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '商品参考图上传失败', 'error')
+    } finally {
+      setUploadingProductImages(false)
+    }
+  }
+
   const createProduct = async () => {
+    if (productBusy) return
     if (!productForm.name.trim()) {
       toast('请输入商品名称', 'error')
       return
@@ -498,13 +545,15 @@ function CloneWorkbench() {
         name: productForm.name.trim(),
         description: productForm.description.trim(),
         seed: productForm.seed,
-        images: [],
+        images: productImages.map(({ name, url, seed }) => ({ name, url, seed })),
       })
       setProducts((current) => [row, ...current])
       setProductId(row.id)
+      setAnalysis(null)
       setProductOpen(false)
       setProductForm({ name: '', description: '', seed: 0 })
-      toast('商品已创建并选中，可在资产库继续补充参考图', 'success')
+      setProductImages([])
+      toast('商品已创建并选中', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '商品创建失败', 'error')
     } finally {
@@ -978,7 +1027,11 @@ function CloneWorkbench() {
               <div className="field">
                 <span className="field-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span>1. 选择要植入的自有商品</span>
-                  <button type="button" className="text-button" onClick={() => setProductOpen(true)}>
+                  <button type="button" className="text-button" onClick={() => {
+                    setProductForm({ name: '', description: '', seed: 0 })
+                    setProductImages([])
+                    setProductOpen(true)
+                  }}>
                     + 新建商品
                   </button>
                 </span>
@@ -995,7 +1048,7 @@ function CloneWorkbench() {
                 </Select>
                 <span className="help-text">
                   {selectedProduct
-                    ? selectedProduct.description || `${selectedProduct.images.length} 张商品参考图`
+                    ? `${selectedProduct.description ? `${selectedProduct.description} · ` : ''}${selectedProduct.images.length} 张商品参考图`
                     : products.length
                       ? '未绑定商品时将以原爆款主体为参考。'
                       : '当前账号还没有商品资料，点「+ 新建商品」快速创建，或到资产库上传多图参考。'}
@@ -1528,12 +1581,13 @@ function CloneWorkbench() {
         open={productOpen}
         title="新建商品资料"
         onClose={() => setProductOpen(false)}
+        closeDisabled={productBusy}
         footer={
           <>
-            <button type="button" className="btn btn-outline" onClick={() => setProductOpen(false)}>
+            <button type="button" className="btn btn-outline" onClick={() => setProductOpen(false)} disabled={productBusy}>
               取消
             </button>
-            <button type="button" className="btn btn-accent" onClick={() => void createProduct()} disabled={savingProduct}>
+            <button type="button" className="btn btn-accent" onClick={() => void createProduct()} disabled={productBusy}>
               {savingProduct ? '保存中…' : '创建并选中'}
             </button>
           </>
@@ -1558,16 +1612,47 @@ function CloneWorkbench() {
           />
         </div>
         <div className="field">
-          <span className="field-label">展示风格种子（0–5）</span>
-          <input
-            className="input tabular"
-            type="number"
-            min={0}
-            max={5}
-            value={productForm.seed}
-            onChange={(event) => setProductForm((current) => ({ ...current, seed: Number(event.target.value) }))}
-          />
-          <span className="help-text">保存后可在「资产 → 我的商品库」补充和排序商品参考图。</span>
+          <span className="field-label">商品参考图（选填）</span>
+          <label className="asset-upload-dropzone clone-video-upload">
+            <input
+              className="asset-upload-input"
+              type="file"
+              accept={PRODUCT_IMAGE_ACCEPT}
+              multiple
+              aria-label="选择商品参考图"
+              aria-describedby="clone-product-image-help"
+              disabled={productBusy || productImages.length >= MAX_PRODUCT_IMAGES}
+              onChange={(event) => {
+                const files = Array.from(event.currentTarget.files ?? [])
+                event.currentTarget.value = ''
+                void uploadProductImages(files)
+              }}
+            />
+            <span className="asset-upload-icon" aria-hidden="true"><UploadIcon size={19} /></span>
+            <span className="asset-upload-copy">
+              <strong>{productImages.length >= MAX_PRODUCT_IMAGES ? '已达到图片上限' : '上传本地图片'}</strong>
+              <small id="clone-product-image-help">支持 JPG、PNG、WebP、GIF，单张不超过 20 MB</small>
+            </span>
+            <span className="asset-upload-action" role="status">
+              {uploadingProductImages ? '上传中…' : `已添加 ${productImages.length}/${MAX_PRODUCT_IMAGES} 张`}
+            </span>
+          </label>
+          {productImages.length ? (
+            <div className="clone-product-previews">
+              {productImages.map((image) => (
+                <div key={image.id} className="art-thumb square clone-product-preview">
+                  <Artwork url={image.url} label={image.name} />
+                  <button
+                    type="button"
+                    className="ref-thumb-remove"
+                    aria-label={`移除 ${image.name}`}
+                    disabled={productBusy}
+                    onClick={() => setProductImages((current) => current.filter((item) => item.id !== image.id))}
+                  >×</button>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
       </Modal>
 

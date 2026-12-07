@@ -17,6 +17,39 @@ func TestClonePhotoSourceErrorAlwaysBlocksMissingOriginalImages(t *testing.T) {
 	}
 }
 
+func TestSplitCloneStoryboardRangesSplitsAnUncutLongTake(t *testing.T) {
+	ranges := splitCloneStoryboardRanges([]cloneClipRange{{Start: 0, End: 29.72}})
+	if len(ranges) != 6 {
+		t.Fatalf("expected six storyboard segments, got %d: %+v", len(ranges), ranges)
+	}
+	if ranges[0].Start != 0 || ranges[len(ranges)-1].End != 29.72 || ranges[0].ContinuesShot {
+		t.Fatalf("expected full coverage starting at zero: %+v", ranges)
+	}
+	for index, clipped := range ranges {
+		if index > 0 {
+			if !clipped.ContinuesShot || clipped.Start != ranges[index-1].End {
+				t.Fatalf("segment %d must continue the same shot: %+v", index+1, ranges)
+			}
+		}
+		if clipped.End-clipped.Start > 5.1 || clipped.End-clipped.Start < 4.9 {
+			t.Fatalf("segment %d should be about five seconds: %+v", index+1, clipped)
+		}
+	}
+}
+
+func TestSplitCloneStoryboardRangesKeepsRealCuts(t *testing.T) {
+	ranges := splitCloneStoryboardRanges([]cloneClipRange{{Start: 0, End: 3}, {Start: 3, End: 13}})
+	if len(ranges) != 3 {
+		t.Fatalf("expected split only for the long second shot, got %+v", ranges)
+	}
+	if ranges[0] != (cloneClipRange{Start: 0, End: 3}) {
+		t.Fatalf("short shot must stay intact: %+v", ranges[0])
+	}
+	if ranges[1].Start != 3 || ranges[1].ContinuesShot || !ranges[2].ContinuesShot {
+		t.Fatalf("expected the new real shot to start a fresh segment: %+v", ranges)
+	}
+}
+
 func TestParseCloneAnalyzeResultNormalizesScenes(t *testing.T) {
 	value := `{"title":"冲锋衣复刻方案","scenes":[{"description":"开场"},{"description":"卖点"},{"description":"结尾"}],"copywriting":["第一句","第二句"]}`
 	result, err := parseCloneAnalyzeResult(value, "douyin", "video", 0)

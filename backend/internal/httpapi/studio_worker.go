@@ -228,33 +228,45 @@ func (s *Server) jobProvider(job models.StudioJob) (ai.Provider, models.Provider
 			q = q.Where("id = ?", job.UserProviderID)
 		}
 		if err := q.First(&config).Error; err != nil {
-			return ai.Provider{}, models.ProviderModel{}, errors.New("自有模型配置已不存在")
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ai.Provider{}, models.ProviderModel{}, errors.New("自有模型配置已不存在")
+			}
+			return ai.Provider{}, models.ProviderModel{}, fmt.Errorf("读取自有模型配置失败：%w", err)
 		}
 		if !config.Enabled {
 			return ai.Provider{}, models.ProviderModel{}, errors.New("自有模型配置已停用")
 		}
-		if !modelListContains(config.Models, job.ModelID) {
-			return ai.Provider{}, models.ProviderModel{}, errors.New("自有模型列表中已无当前模型")
-		}
 		if err := validateProviderBaseURL(config.BaseURL); err != nil {
 			return ai.Provider{}, models.ProviderModel{}, errors.New("自有模型 Base URL 不可用：" + err.Error())
 		}
-		return ai.Provider{
+		for _, configured := range userProviderModels(config) {
+			if configured.ModelID != job.ModelID {
+				continue
+			}
+			if configured.Capability != studioToolCapability(job.Tool) {
+				return ai.Provider{}, models.ProviderModel{}, errors.New("自有模型能力与当前任务不匹配")
+			}
+			return ai.Provider{
 				Protocol: config.Provider, BaseURL: config.BaseURL,
 				APIKey: decryptSecret(config.APIKey), SecretKey: decryptSecret(config.SecretKey),
 				Model: job.ModelID,
-			}, models.ProviderModel{
-				ModelID: job.ModelID, DisplayName: job.ModelLabel, Capability: config.Capability,
-				Unit: unitForCapability(config.Capability), Credits: 0, MaxRefImages: 4,
-			}, nil
+			}, userProviderStudioModel(config, configured), nil
+		}
+		return ai.Provider{}, models.ProviderModel{}, errors.New("自有模型列表中已无当前模型")
 	}
 	var provider models.ProviderConfig
 	if err := s.DB.First(&provider, job.ProviderID).Error; err != nil {
-		return ai.Provider{}, models.ProviderModel{}, errors.New("平台模型供应商已不存在")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ai.Provider{}, models.ProviderModel{}, errors.New("平台模型供应商已不存在")
+		}
+		return ai.Provider{}, models.ProviderModel{}, fmt.Errorf("读取平台模型供应商失败：%w", err)
 	}
 	var model models.ProviderModel
 	if err := s.DB.Where("provider_id = ? AND model_id = ?", provider.ID, job.ModelID).First(&model).Error; err != nil {
-		return ai.Provider{}, models.ProviderModel{}, errors.New("平台模型配置已不存在")
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ai.Provider{}, models.ProviderModel{}, errors.New("平台模型配置已不存在")
+		}
+		return ai.Provider{}, models.ProviderModel{}, fmt.Errorf("读取平台模型配置失败：%w", err)
 	}
 	if !provider.Enabled {
 		return ai.Provider{}, models.ProviderModel{}, errors.New("平台模型供应商已停用")
@@ -880,15 +892,6 @@ func firstText(values ...interface{}) string {
 		}
 	}
 	return ""
-}
-
-func modelListContains(modelsCSV, modelID string) bool {
-	for _, item := range strings.Split(modelsCSV, ",") {
-		if strings.TrimSpace(item) == strings.TrimSpace(modelID) {
-			return true
-		}
-	}
-	return false
 }
 
 func videoExtension(mimeType string) string {

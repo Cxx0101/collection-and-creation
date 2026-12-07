@@ -169,13 +169,19 @@ func (s *Server) workflowModel(userID uint, tool, modelID string, checkChannel b
 		selectionTool = "article"
 	}
 	model, _, _, err := s.resolveStudioModel(userID, "platform", modelID, selectionTool)
-	if err != nil || model == nil || (modelID != "" && model.ModelID != modelID) {
+	if err != nil {
+		return nil, "", err
+	}
+	if model == nil || (modelID != "" && model.ModelID != modelID) {
 		return nil, "", errors.New("所选平台模型已不可用，请重新选择")
 	}
 	provider, _, err := s.jobProvider(models.StudioJob{
 		OwnerUserID: userID, ProviderID: model.ProviderID, ModelID: model.ModelID, ModelSource: "platform", Tool: tool,
 	})
-	if err != nil || (checkChannel && strings.TrimSpace(provider.APIKey) == "") {
+	if err != nil {
+		return nil, "", err
+	}
+	if checkChannel && strings.TrimSpace(provider.APIKey) == "" {
 		return nil, "", errors.New("所选模型的供应商配置不可用")
 	}
 	if tool == "clone_video" && (!cloneArkProtocol(provider.Protocol) || !strings.Contains(strings.ToLower(model.ModelID), "seedance")) {

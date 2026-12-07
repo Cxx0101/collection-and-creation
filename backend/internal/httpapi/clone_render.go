@@ -26,6 +26,7 @@ type cloneSceneInput struct {
 	Time           string
 	Start          float64
 	End            float64
+	ContinuesShot  bool
 	Title          string
 	Description    string
 	Prompt         string
@@ -107,6 +108,7 @@ func parseCloneSceneInputs(params map[string]interface{}) []cloneSceneInput {
 			Time:           firstSceneText(mapping, "time"),
 			Start:          start,
 			End:            end,
+			ContinuesShot:  boolAsBool(mapping["continuesShot"]),
 			Title:          firstSceneText(mapping, "title"),
 			Description:    firstSceneText(mapping, "description"),
 			Prompt:         firstSceneText(mapping, "prompt"),

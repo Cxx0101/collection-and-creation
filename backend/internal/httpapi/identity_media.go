@@ -28,7 +28,7 @@ const (
 	siteNameKey        = "site.name"
 	siteLogoKey        = "site.logoKey"
 	siteFaviconKey     = "site.faviconKey"
-	defaultSiteName    = "星芒创作 SparkStudio"
+	defaultSiteName    = "SparkStudio"
 )
 
 type identityImage struct {
@@ -106,7 +106,7 @@ func (s *Server) UploadAvatar(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, identityImageLimit+64*1024)
 	form, err := c.MultipartForm()
 	if err != nil {
-		Fail(c, http.StatusBadRequest, "请选择不超过 5 MB 的 JPG 或 PNG 图片")
+		FailWithError(c, http.StatusBadRequest, "请选择不超过 5 MB 的 JPG 或 PNG 图片", err)
 		return
 	}
 	defer form.RemoveAll()
@@ -124,12 +124,12 @@ func (s *Server) UploadAvatar(c *gin.Context) {
 	ctx := c.Request.Context()
 	engine, err := s.storageEngine()
 	if err != nil {
-		Fail(c, http.StatusServiceUnavailable, "头像存储暂不可用")
+		FailWithError(c, http.StatusServiceUnavailable, "头像存储暂不可用", err)
 		return
 	}
 	key, err := img.store(ctx, engine, "avatars")
 	if err != nil {
-		Fail(c, http.StatusBadGateway, "头像上传失败，请重试")
+		FailWithError(c, http.StatusBadGateway, "头像上传失败，请重试", err)
 		return
 	}
 	user := CurrentUser(c)
@@ -138,7 +138,7 @@ func (s *Server) UploadAvatar(c *gin.Context) {
 		Update("avatar_key", key)
 	if result.Error != nil {
 		deleteIdentityImages(ctx, engine, key)
-		Fail(c, http.StatusInternalServerError, "头像保存失败，请重试")
+		FailWithError(c, http.StatusInternalServerError, "头像保存失败，请重试", result.Error)
 		return
 	}
 	if result.RowsAffected != 1 {
@@ -174,15 +174,18 @@ func brandingView(settings map[string]string) siteBranding {
 	}
 }
 
-func publicSiteBranding(db *gorm.DB) siteBranding {
-	settings, _ := loadBrandingSettings(db)
-	return brandingView(settings)
+func publicSiteBranding(db *gorm.DB) (siteBranding, error) {
+	settings, err := loadBrandingSettings(db)
+	if err != nil {
+		return siteBranding{}, err
+	}
+	return brandingView(settings), nil
 }
 
 func (s *Server) AdminGetBranding(c *gin.Context) {
 	settings, err := loadBrandingSettings(s.DB.WithContext(c.Request.Context()))
 	if err != nil {
-		Fail(c, http.StatusInternalServerError, "网站品牌加载失败")
+		FailWithError(c, http.StatusInternalServerError, "网站品牌加载失败", err)
 		return
 	}
 	OK(c, brandingView(settings))
@@ -200,7 +203,7 @@ func (s *Server) AdminUpdateBranding(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2*identityImageLimit+64*1024)
 	form, err := c.MultipartForm()
 	if err != nil {
-		Fail(c, http.StatusBadRequest, "请使用单张不超过 5 MB 的 JPG 或 PNG 图片")
+		FailWithError(c, http.StatusBadRequest, "请使用单张不超过 5 MB 的 JPG 或 PNG 图片", err)
 		return
 	}
 	defer form.RemoveAll()
@@ -239,7 +242,7 @@ func (s *Server) AdminUpdateBranding(c *gin.Context) {
 	if mediaChanged {
 		engine, err = s.storageEngine()
 		if err != nil {
-			Fail(c, http.StatusServiceUnavailable, "图片存储暂不可用")
+			FailWithError(c, http.StatusServiceUnavailable, "图片存储暂不可用", err)
 			return
 		}
 		for _, field := range fields {
@@ -247,7 +250,7 @@ func (s *Server) AdminUpdateBranding(c *gin.Context) {
 				key, err := field.image.store(ctx, engine, "branding")
 				if err != nil {
 					deleteIdentityImages(ctx, engine, uploadedKeys...)
-					Fail(c, http.StatusBadGateway, field.label+"上传失败，请重试")
+					FailWithError(c, http.StatusBadGateway, field.label+"上传失败，请重试", err)
 					return
 				}
 				changes[field.key] = key
@@ -282,7 +285,7 @@ func (s *Server) AdminUpdateBranding(c *gin.Context) {
 		if len(uploadedKeys) > 0 {
 			deleteIdentityImages(ctx, engine, uploadedKeys...)
 		}
-		Fail(c, http.StatusInternalServerError, "网站品牌保存失败")
+		FailWithError(c, http.StatusInternalServerError, "网站品牌保存失败", err)
 		return
 	}
 	if len(replacedKeys) > 0 {

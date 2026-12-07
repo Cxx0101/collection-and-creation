@@ -113,9 +113,30 @@ export type StudioJob = {
   resultCount: number
   errorMessage?: string
   createdAt: string
+  completedAt?: string
 }
 
 export type JobRow = { job: StudioJob; user: AdminUserBrief | null }
+
+export type JobOutputAsset = {
+  id: number
+  jobId: number
+  name: string
+  kind: 'image' | 'video' | 'markdown' | string
+  source: string
+  size: string
+  url: string
+  mimeType: string
+  createdAt: string
+}
+
+export type JobOutputData = {
+  job: StudioJob
+  user: AdminUserBrief | null
+  assets: JobOutputAsset[]
+  params: Record<string, unknown> | null
+}
+
 export type OrderRow = { order: PaymentOrder; user: AdminUserBrief | null }
 export type LedgerRow = {
   transaction: {
