@@ -21,6 +21,7 @@ type InspirationDetail = InspirationCard & { media: InspirationMedia[]; coverInd
 type ListResponse = { items: InspirationCard[]; hasMore: boolean; categories: string[] }
 
 const COVER_LOAD_TIMEOUT_MS = 12_000
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 
 function preloadCover(item: InspirationCard) {
   if (!item.coverUrl) return Promise.resolve()
@@ -69,14 +70,26 @@ function mediaLabel(item: InspirationCard) {
 function Cover({ item }: { item: InspirationCard }) {
   const [ratio, setRatio] = useState(4 / 3)
   const [unavailable, setUnavailable] = useState(false)
+  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia(REDUCED_MOTION_QUERY).matches)
   const videoRef = useRef<HTMLVideoElement>(null)
   const updateRatio = (width: number, height: number) => {
     if (width > 0 && height > 0) setRatio(width / height)
   }
 
   useEffect(() => {
+    const preference = window.matchMedia(REDUCED_MOTION_QUERY)
+    const updatePreference = () => setReducedMotion(preference.matches)
+    preference.addEventListener('change', updatePreference)
+    updatePreference()
+    return () => preference.removeEventListener('change', updatePreference)
+  }, [])
+
+  useEffect(() => {
     const video = videoRef.current
-    if (!video) return
+    if (!video || reducedMotion) {
+      video?.pause()
+      return
+    }
     const observer = new IntersectionObserver(([entry]) => {
       if (entry.isIntersecting) {
         void video.play().catch(() => undefined)
@@ -89,7 +102,7 @@ function Cover({ item }: { item: InspirationCard }) {
       observer.disconnect()
       video.pause()
     }
-  }, [item.coverUrl, item.kind, unavailable])
+  }, [item.coverUrl, item.kind, reducedMotion, unavailable])
 
   return (
     <div className="inspiration-cover" style={{ aspectRatio: ratio }}>

@@ -391,7 +391,14 @@ button.user-chip:hover {
   transition: background 150ms ease, transform 150ms ease;
 }
 
-.job-output-video-open:hover {
+@media (hover: hover) and (pointer: fine) {
+  .job-output-video-open:hover {
+    background: rgba(24, 24, 27, 0.92);
+    transform: translate(-50%, -50%) scale(1.03);
+  }
+}
+
+.job-output-video-open:focus-visible {
   background: rgba(24, 24, 27, 0.92);
   transform: translate(-50%, -50%) scale(1.03);
 }
