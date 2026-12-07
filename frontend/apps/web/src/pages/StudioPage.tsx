@@ -2803,7 +2803,7 @@ export default function StudioPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">AI 创作工坊</h1>
-          <p className="page-sub">集合内容创作、POD 电商素材与 AI 修能力；右侧自由切换平台积分接口或自有大模型。</p>
+          <p className="page-sub">集合内容创作、POD 电商素材与 AI 修图能力；可在参数区切换平台积分接口或自有大模型。</p>
         </div>
         {SHOW_SKILLS ? <div className="page-actions">
           <button type="button" className="btn btn-outline btn-sm" onClick={() => setSkillsOpen(true)}>
@@ -2813,7 +2813,7 @@ export default function StudioPage() {
       </div>
 
       <div className={`studio-grid${isInpaint ? ' is-local-edit' : ''}`}>
-        <aside className="studio-tools-panel" aria-label="13项创作工具目录">
+        <aside className="studio-tools-panel" aria-label={`${STUDIO_TOOLS.length}项创作工具目录`}>
           {[
             ['base', '基础内容创作'],
             ['pod', 'POD 电商素材'],

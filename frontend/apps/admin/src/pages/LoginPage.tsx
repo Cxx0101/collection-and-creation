@@ -76,6 +76,7 @@ export default function LoginPage() {
             {busy ? '正在验证权限…' : '进入管理后台'}
           </button>
         </form>
+        <a className="admin-login-return" href="/">返回前台</a>
       </div>
     </div>
   )

@@ -307,14 +307,16 @@ export default function CreditsPage() {
                         {money(pkg.priceCents)}
                       </div>
                       <div className="tabular" style={{ margin: '8px 0 12px', fontSize: 13.5, fontWeight: 600, color: 'var(--accent)' }}>
-                        到账 {(pkg.credits + pkg.bonusCredits).toLocaleString()} 积分（{pkg.credits.toLocaleString()} 基础 + {pkg.bonusCredits.toLocaleString()} 赠送）
+                        {pkg.bonusCredits > 0
+                          ? `到账 ${(pkg.credits + pkg.bonusCredits).toLocaleString()} 积分（${pkg.credits.toLocaleString()} 基础 + ${pkg.bonusCredits.toLocaleString()} 赠送）`
+                          : `到账 ${pkg.credits.toLocaleString()} 积分`}
                       </div>
                       <p className="help-text" style={{ margin: 0, flex: 1 }}>
                         {pkg.description || '共用积分池，采集与平台模型通用'}
                       </p>
                       <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                         <span className="help-text tabular">
-                          折合 ¥{(pkg.priceCents / 100 / Math.max(1, pkg.credits + pkg.bonusCredits)).toFixed(3)} / 分
+                          折合 ¥{(pkg.priceCents / 100 / Math.max(1, pkg.credits + pkg.bonusCredits)).toFixed(2)} / 积分
                         </span>
                         <span style={{ fontWeight: 600, fontSize: 12.5, color: active ? 'var(--ink)' : 'var(--muted)' }}>
                           {active ? '已选定' : '点击选择'}
