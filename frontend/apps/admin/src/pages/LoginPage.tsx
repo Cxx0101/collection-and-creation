@@ -33,7 +33,7 @@ export default function LoginPage() {
   return (
     <div className="admin-login">
       <div className="admin-login-visual">
-        <span className="badge" style={{ background: 'rgba(255,255,255,0.12)', borderColor: 'rgba(255,255,255,0.2)', color: '#fff' }}>
+        <span className="badge" style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border)', color: 'var(--ink-secondary)' }}>
           独立管理后台 · Admin only
         </span>
         <h1>一处管理全站用户、积分、模型与媒体基础设施</h1>

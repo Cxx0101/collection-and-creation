@@ -186,7 +186,7 @@ button.user-chip:hover {
 }
 
 .admin-login-grid strong { font-size: 13px; font-weight: 600; }
-.admin-login-grid span { color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+.admin-login-grid span { color: var(--muted); font-size: 12.5px; line-height: 1.6; }
 
 .admin-login-pane {
   padding: 54px clamp(28px, 5vw, 76px);
@@ -840,6 +840,8 @@ button.user-chip:hover {
 
 @media (max-width: 760px) {
   .admin-login-pane { padding: 26px 20px; }
+  .admin-login-pane .input { height: 44px; }
+  .admin-login-pane .btn { min-height: 44px; }
   .topbar .badge { display: none; }
   .topbar-actions > .btn { display: none; }
   .user-chip span:last-child { display: none; }

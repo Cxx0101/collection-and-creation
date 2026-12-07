@@ -4048,3 +4048,140 @@
     @media (max-width: 480px) {
       .inspiration-grid { --inspiration-columns: 1; }
     }
+
+    @media (max-width: 960px) {
+      .studio-stage {
+        min-height: 0;
+      }
+    }
+
+    @media (max-width: 768px) {
+      .brand,
+      .btn,
+      .btn-sm,
+      .dark-btn,
+      .pill-btn,
+      .user-chip,
+      .tab-btn,
+      .tool-btn,
+      .ba-nav-btn,
+      .inspiration-card-remix {
+        min-height: 44px;
+      }
+
+      .brand {
+        min-width: 44px;
+      }
+
+      .pill-btn {
+        min-width: 44px;
+      }
+
+      .input,
+      .select {
+        height: 44px;
+      }
+
+      .auth-mode-switch .tab-btn {
+        color: var(--ink-secondary);
+      }
+
+      .auth-form-pane .input {
+        height: 48px;
+      }
+
+      .auth-switch-copy {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        flex-wrap: wrap;
+      }
+
+      .auth-switch-copy a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 44px;
+        min-height: 44px;
+        padding-inline: 6px;
+      }
+
+      .inspiration-search {
+        min-height: 44px;
+      }
+
+      .inspiration-search input {
+        height: 44px;
+      }
+
+      .inspiration-card-remix {
+        padding-inline: 14px;
+      }
+
+      .studio-tools-panel {
+        display: flex;
+        flex-direction: row;
+        gap: 8px;
+        padding: 10px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scroll-snap-type: x proximity;
+        scrollbar-width: none;
+      }
+
+      .studio-tools-panel::-webkit-scrollbar {
+        display: none;
+      }
+
+      .studio-tools-panel > div {
+        display: flex;
+        flex: 0 0 auto;
+        gap: 8px;
+      }
+
+      .studio-tools-panel .tool-group-title {
+        display: none;
+      }
+
+      .studio-tools-panel > div > div {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .studio-tools-panel .tool-btn {
+        width: auto;
+        min-width: max-content;
+        padding: 9px 12px;
+        white-space: nowrap;
+        scroll-snap-align: start;
+      }
+
+      .studio-tools-panel .tool-btn-tag {
+        white-space: nowrap;
+      }
+
+      .studio-stage {
+        padding: 16px;
+      }
+
+      .studio-params-panel .param-mode-tab {
+        min-height: 44px;
+      }
+
+      .studio-params-panel > .btn.btn-accent.btn-lg {
+        position: fixed;
+        right: 14px;
+        bottom: calc(72px + env(safe-area-inset-bottom));
+        left: 14px;
+        z-index: 45;
+        width: auto !important;
+        border-radius: 12px;
+        box-shadow: 0 12px 30px rgba(24, 24, 27, 0.22);
+      }
+
+      #view-studio .studio-grid {
+        padding-bottom: 84px;
+      }
+    }
