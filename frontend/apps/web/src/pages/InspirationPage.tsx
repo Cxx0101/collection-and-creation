@@ -523,7 +523,7 @@ function InspirationSubmissionsDialog({ open, onClose }: { open: boolean; onClos
   }, [open])
 
   return (
-    <Modal open={open} title="我的投稿" wide onClose={onClose} footer={<button type="button" className="btn btn-outline" onClick={onClose}>关闭</button>}>
+    <Modal open={open} title="我的投稿" wide onClose={onClose}>
       {loading ? <div className="inspiration-loading" role="status">正在加载投稿记录…</div>
         : error ? <div className="inspiration-editor-error" role="alert">{error}</div>
           : items.length ? (
