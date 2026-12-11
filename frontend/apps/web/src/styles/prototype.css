@@ -2733,7 +2733,6 @@
       .asset-picker-tab { flex: 1; min-width: max-content; }
       .asset-picker-clear { margin-left: 0; }
       .asset-picker-modal .asset-picker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .asset-picker-upload-tile { min-height: 132px; }
     }
 
     .stepper { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: stretch; }
@@ -2907,6 +2906,7 @@
     .modal-box.wide { max-width: 860px; }
     .modal-head { padding: 18px 22px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; position: sticky; top: 0; background: #FFFFFF; z-index: 2; }
     .modal-head h3 { margin: 0; font-size: 17px; font-weight: 600; }
+    .modal-head-actions { display: flex; align-items: center; gap: 8px; }
     .modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; }
     .modal-foot { padding: 14px 22px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: flex-end; gap: 10px; background: #FAFAFA; position: sticky; bottom: 0; }
     .asset-picker-upload { margin-right: auto; }
@@ -3099,38 +3099,6 @@
       border-color: var(--border);
       background: rgba(244, 244, 245, 0.94);
       color: var(--muted);
-    }
-    .asset-picker-upload-tile {
-      min-height: 148px;
-      border-radius: 8px;
-      border: 1px dashed var(--border-strong);
-      background: var(--bg-subtle);
-      color: var(--muted);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      font-size: 10.5px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
-    }
-    .asset-picker-upload-tile:hover:not(.is-disabled) {
-      border-color: var(--accent-border);
-      color: var(--accent);
-      background: var(--accent-soft);
-    }
-    .asset-picker-upload-tile.is-disabled { opacity: 0.42; cursor: not-allowed; }
-    .asset-picker-upload-plus {
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
-      display: grid;
-      place-items: center;
-      background: #FFFFFF;
-      border: 1px solid var(--border);
-      color: var(--ink-secondary);
     }
     .asset-picker-empty-note {
       padding: 20px 12px 4px;

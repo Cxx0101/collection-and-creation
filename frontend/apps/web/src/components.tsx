@@ -24,6 +24,7 @@ export function Modal({
   title,
   children,
   footer,
+  actions,
   wide,
   className,
   onClose,
@@ -34,6 +35,7 @@ export function Modal({
   title: string
   children: ReactNode
   footer?: ReactNode
+  actions?: ReactNode
   wide?: boolean
   className?: string
   onClose: () => void
@@ -91,9 +93,12 @@ export function Modal({
       >
         <div className="modal-head">
           <h3 id={titleId}>{title}</h3>
-          <button type="button" className="btn btn-outline btn-sm" onClick={onClose} disabled={closeDisabled} aria-label={`关闭：${title}`}>
-            关闭
-          </button>
+          <div className="modal-head-actions">
+            {actions}
+            <button type="button" className="btn btn-outline btn-sm" onClick={onClose} disabled={closeDisabled} aria-label={`关闭：${title}`}>
+              关闭
+            </button>
+          </div>
         </div>
         <div className="modal-body">{children}</div>
         {footer ? <div className="modal-foot">{footer}</div> : null}

@@ -804,7 +804,7 @@ export default function StudioPage() {
     incoming.modelValue ? { [incomingTool]: incoming.modelValue } : {},
   )
   const [prompts, setPrompts] = useState<Record<string, string>>(() => ({ ...DEFAULT_PROMPTS, [incomingTool]: incoming.prompt ?? DEFAULT_PROMPTS[incomingTool] ?? '' }))
-  const [counts, setCounts] = useState<Record<string, number>>({ image: 2, image_variation: 2, scene_variation: 4, pose_variation: 4, apparel_set: 6, product_retouch: 2 })
+  const [counts, setCounts] = useState<Record<string, number>>({ image: 1, image_variation: 2, scene_variation: 4, pose_variation: 4, apparel_set: 6, product_retouch: 2 })
   const [imageRatio, setImageRatio] = useState('1:1')
   const [imageResolution, setImageResolution] = useState('2K')
   const [imageLocked, setImageLocked] = useState(true)
@@ -830,6 +830,7 @@ export default function StudioPage() {
   const [comparisonIndex, setComparisonIndex] = useState<Record<string, number>>({})
   const [skillId, setSkillId] = useState('')
   const [pickerOpen, setPickerOpen] = useState(false)
+  const pickerFileInputRef = useRef<HTMLInputElement>(null)
   const [pickerMode, setPickerMode] = useState<'image' | 'video' | 'any'>('image')
   const [pickerMediaTab, setPickerMediaTab] = useState<'all' | 'image' | 'video'>('all')
   const [pickerSelectedIds, setPickerSelectedIds] = useState<string[]>([])
@@ -2950,6 +2951,13 @@ export default function StudioPage() {
         wide
         className="asset-picker-modal"
         onClose={closeAssetPicker}
+        actions={
+          <button type="button" className="btn btn-outline btn-sm" disabled={pickerRemaining <= 0}
+            onClick={() => pickerFileInputRef.current?.click()}>
+            <PlusIcon size={15} />
+            上传新文件
+          </button>
+        }
         footer={
           <>
             <span className="asset-picker-selection-count">
@@ -2975,6 +2983,18 @@ export default function StudioPage() {
           </>
         }
       >
+        <input
+          ref={pickerFileInputRef}
+          type="file"
+          className="file-input-hidden"
+          accept={pickerMode === 'image' ? 'image/*' : pickerMode === 'video' ? 'video/*' : 'image/*,video/*'}
+          disabled={pickerRemaining <= 0}
+          onChange={(event) => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            if (file) void uploadFile(file)
+          }}
+        />
         <div className="asset-picker-toolbar">
           {pickerMode === 'any' ? (
             <div className="asset-picker-tabs" role="tablist" aria-label="参考内容类型">
@@ -3063,22 +3083,6 @@ export default function StudioPage() {
               </button>
             )
           })}
-          <label className={`asset-picker-upload-tile ${pickerRemaining > 0 ? '' : 'is-disabled'}`}>
-            <input
-              type="file"
-              className="file-input-hidden"
-              accept={pickerMode === 'image' ? 'image/*' : pickerMode === 'video' ? 'video/*' : 'image/*,video/*'}
-              disabled={pickerRemaining <= 0}
-              onChange={(event) => {
-                const file = event.target.files?.[0]
-                if (file) void uploadFile(file)
-              }}
-            />
-            <span className="asset-picker-upload-plus">
-              <PlusIcon size={20} />
-            </span>
-            <span>上传新文件</span>
-          </label>
         </div>
         {!filteredAssets.length && pickerRemaining <= 0 ? (
           <div className="asset-picker-empty-note">当前类型已达到添加上限。</div>
