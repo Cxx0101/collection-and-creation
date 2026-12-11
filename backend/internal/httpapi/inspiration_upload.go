@@ -238,9 +238,8 @@ func (s *Server) AdminReviewInspiration(c *gin.Context) {
 		"revision":    row.Revision + 1,
 	}
 	if action == "approve" {
-		if strings.TrimSpace(row.Title) == "" || strings.TrimSpace(row.Category) == "" ||
-			strings.TrimSpace(row.Prompt) == "" || len(row.Media) == 0 {
-			Fail(c, http.StatusBadRequest, "通过审核前请先补全标题、分类、创作说明和成片")
+		if strings.TrimSpace(row.Title) == "" || strings.TrimSpace(row.Category) == "" || len(row.Media) == 0 {
+			Fail(c, http.StatusBadRequest, "通过审核前请先补全标题、分类和成片")
 			return
 		}
 		updates["review_status"] = "approved"
