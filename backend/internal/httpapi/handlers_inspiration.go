@@ -149,10 +149,28 @@ func (s *Server) GetPublicInspiration(c *gin.Context) {
 	if found {
 		OK(c, struct {
 			inspirationCard
-			Media      []inspirationMediaView `json:"media"`
-			CoverIndex int                    `json:"coverIndex"`
-		}{inspirationCardView(row, false), inspirationMediaViews(row, false), row.CoverIndex})
+			Media         []inspirationMediaView `json:"media"`
+			CoverIndex    int                    `json:"coverIndex"`
+			SubmittedName string                 `json:"submittedName,omitempty"`
+		}{inspirationCardView(row, false), inspirationMediaViews(row, false), row.CoverIndex, publicSubmitterName(row.SubmitterName)})
 	}
+}
+
+func publicSubmitterName(name string) string {
+	name = strings.TrimSpace(name)
+	if len(name) == 11 && name[0] == '1' {
+		digits := true
+		for _, char := range name {
+			if char < '0' || char > '9' {
+				digits = false
+				break
+			}
+		}
+		if digits {
+			return name[:3] + "****" + name[7:]
+		}
+	}
+	return name
 }
 
 func (s *Server) GetInspirationPrompt(c *gin.Context) {

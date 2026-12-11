@@ -85,3 +85,12 @@ func TestInspirationUploadRoutesRegister(t *testing.T) {
 	router := gin.New()
 	(&Server{}).RegisterRoutes(router)
 }
+
+func TestPublicSubmitterNameMasksPhone(t *testing.T) {
+	if got := publicSubmitterName("13812345678"); got != "138****5678" {
+		t.Fatalf("phone fallback must be masked, got %q", got)
+	}
+	if got := publicSubmitterName(" 创作者小明 "); got != "创作者小明" {
+		t.Fatalf("nickname must be trimmed and kept, got %q", got)
+	}
+}

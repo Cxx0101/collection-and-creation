@@ -18,7 +18,7 @@ type InspirationCard = {
 }
 
 type InspirationMedia = { id: string; name: string; url: string }
-type InspirationDetail = InspirationCard & { media: InspirationMedia[]; coverIndex: number }
+type InspirationDetail = InspirationCard & { media: InspirationMedia[]; coverIndex: number; submittedName?: string }
 type ListResponse = { items: InspirationCard[]; hasMore: boolean; categories: string[] }
 
 const COVER_LOAD_TIMEOUT_MS = 12_000
@@ -751,6 +751,7 @@ function InspirationDetailContent({ id }: { id: string }) {
             <div>
               <h1>{detail.title}</h1>
               <p>{detail.category} · {mediaLabel(detail)}</p>
+              {detail.submittedName ? <p className="inspiration-detail-author">上传者：{detail.submittedName}</p> : null}
             </div>
             <div className="inspiration-remix">
               <span id="inspiration-remix-hint">{user ? '将提示词带入创作台' : '登录后带入提示词'}</span>

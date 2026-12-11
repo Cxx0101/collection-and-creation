@@ -3963,6 +3963,7 @@
       overflow-wrap: anywhere;
     }
     .inspiration-detail-header p { margin: 0; color: var(--muted); font-size: 12.5px; }
+    .inspiration-detail-header p.inspiration-detail-author { margin-top: 2px; color: var(--ink-secondary); font-size: 12.5px; font-weight: 550; }
     .inspiration-remix { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
     .inspiration-remix > span { color: var(--muted); font-size: 12px; }
     .inspiration-remix .btn { gap: 6px; min-height: 36px; }
