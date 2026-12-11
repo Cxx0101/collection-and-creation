@@ -78,6 +78,7 @@ func (s *Server) PublicConfig(c *gin.Context) {
 			"enabled":         tk.Enabled,
 			"platformPricing": platformPricing,
 		},
+		"inspirationUpload": s.inspirationUploadPolicyView(),
 		"payments": gin.H{
 			"alipayEnabled":       alipayDirectEnabled,
 			"wechatEnabled":       wechatDirectEnabled,

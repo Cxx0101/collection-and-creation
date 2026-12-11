@@ -355,6 +355,11 @@
     .modal-head h3 { margin: 0; font-size: 17px; font-weight: 600; }
     .modal-body { padding: 20px 22px; display: flex; flex-direction: column; gap: 15px; }
     .inspiration-admin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 14px; align-items: start; }
+    .inspiration-policy-card { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; padding: 15px 18px; }
+    .inspiration-policy-copy { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+    .inspiration-policy-copy > div { display: grid; gap: 3px; min-width: 0; }
+    .inspiration-policy-copy strong { font-size: 14px; }
+    .inspiration-policy-copy p { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
     .inspiration-admin-card { width: 100%; max-width: 270px; padding: 0; overflow: hidden; gap: 0; }
     .inspiration-admin-cover { position: relative; flex: 0 0 156px; height: 156px; min-height: 0; overflow: hidden; background: var(--bg-subtle); }
     .inspiration-admin-cover img,
@@ -363,6 +368,8 @@
     .inspiration-admin-cover .badge { position: absolute; top: 10px; right: 10px; }
     .inspiration-admin-copy { display: grid; gap: 3px; padding: 11px 12px 8px; }
     .inspiration-admin-copy > span { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+    .inspiration-admin-copy .inspiration-admin-submitter { color: #9A3F33; font-size: 11px; }
+    .inspiration-admin-copy .inspiration-admin-note { margin: 2px 0 0; color: var(--danger); font-size: 11px; overflow-wrap: anywhere; }
     .inspiration-admin-copy h2 {
       display: -webkit-box;
       overflow: hidden;
@@ -430,6 +437,8 @@
     }
     @media (max-width: 600px) {
       .branding-media-grid { grid-template-columns: 1fr; }
+      .inspiration-policy-card { align-items: stretch; flex-direction: column; }
+      .inspiration-policy-card .btn { width: 100%; }
       .inspiration-media-editor { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .inspiration-upload-head { align-items: flex-start; flex-direction: column; }
     }

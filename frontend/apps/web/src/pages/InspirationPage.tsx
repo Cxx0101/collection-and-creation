@@ -2,8 +2,9 @@ import { lazy, useEffect, useLayoutEffect, useRef, useState, type FormEvent } fr
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, ApiError } from '../api'
 import { useApp } from '../AppContext'
-import { EmptyState } from '../components'
-import { ArrowRightIcon, CloneIcon, SearchIcon, StudioIcon } from '../icons'
+import { EmptyState, Modal } from '../components'
+import { ArrowRightIcon, CloneIcon, PlusIcon, SearchIcon, StudioIcon, UploadIcon } from '../icons'
+import type { InspirationUploadPolicy } from '../types'
 
 const StudioPage = lazy(() => import('./StudioPage'))
 
@@ -143,6 +144,12 @@ export function InspirationPage() {
   const submitted = params.get('q') ?? ''
   const category = params.get('category')?.trim() ?? ''
   const [categories, setCategories] = useState<string[]>([])
+  const { user, config } = useApp()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const [uploadOpen, setUploadOpen] = useState(false)
+  const [submissionsOpen, setSubmissionsOpen] = useState(false)
+  const uploadPolicy = config?.inspirationUpload
 
   const applyFilters = (keyword: string, nextCategory: string) => {
     if (keyword === submitted && nextCategory === category) return
@@ -152,11 +159,43 @@ export function InspirationPage() {
     setParams(nextParams)
   }
 
+  useEffect(() => {
+    const state = location.state as { openInspirationUpload?: boolean } | null
+    if (!state?.openInspirationUpload) return
+    if (user && uploadPolicy?.enabled) setUploadOpen(true)
+    navigate(location.pathname + location.search, { replace: true, state: null })
+  }, [location.pathname, location.search, location.state, navigate, uploadPolicy?.enabled, user])
+
+  const openUpload = () => {
+    if (!user) {
+      navigate('/login', {
+        state: { from: '/inspiration', returnState: { openInspirationUpload: true } },
+      })
+      return
+    }
+    setUploadOpen(true)
+  }
+
   return (
     <section className="view-section active inspiration-page">
       <header className="inspiration-header">
         <h1>灵感</h1>
-        <InspirationSearch key={submitted} initialQuery={submitted} onSearch={(keyword) => applyFilters(keyword, category)} />
+        <div className="inspiration-header-tools">
+          <InspirationSearch key={submitted} initialQuery={submitted} onSearch={(keyword) => applyFilters(keyword, category)} />
+          {uploadPolicy?.enabled ? (
+            <div className="inspiration-upload-entry">
+              <button type="button" className="btn btn-outline" onClick={openUpload}>
+                <UploadIcon size={16} />
+                上传作品
+              </button>
+              {user ? (
+                <button type="button" className="btn btn-outline btn-sm" onClick={() => setSubmissionsOpen(true)}>
+                  我的投稿
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       </header>
       <div className="inspiration-filter" role="group" aria-label="作品分类">
         <button type="button" aria-pressed={!category} onClick={() => applyFilters(submitted, '')}>全部</button>
@@ -173,6 +212,14 @@ export function InspirationPage() {
         onCategories={setCategories}
         onClear={() => applyFilters('', '')}
       />
+      <InspirationUploadDialog
+        open={uploadOpen}
+        policy={uploadPolicy}
+        categories={categories}
+        onClose={() => setUploadOpen(false)}
+        onSubmitted={() => setSubmissionsOpen(true)}
+      />
+      <InspirationSubmissionsDialog open={submissionsOpen} onClose={() => setSubmissionsOpen(false)} />
     </section>
   )
 }
@@ -194,6 +241,317 @@ function InspirationSearch({ initialQuery, onSearch }: { initialQuery: string; o
       </button>
       <input type="search" maxLength={120} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索作品标题或分类" aria-label="搜索灵感" />
     </form>
+  )
+}
+
+const UPLOAD_KINDS = {
+  single_image: { label: '单图', hint: '上传 1 张 JPG / PNG / WebP / GIF。' },
+  image: { label: '图片组', hint: '最多 12 张图片，共用一段创作说明。' },
+  video: { label: '视频', hint: '上传 1 条 MP4 / WebM 视频。' },
+}
+type UploadKind = keyof typeof UPLOAD_KINDS
+type UploadDraftFile = { id: string; file: File; preview: string }
+type MySubmission = InspirationCard & {
+  reviewStatus: string
+  reviewNote: string
+  submittedAt: string
+  published: boolean
+}
+
+function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitted }: {
+  open: boolean
+  policy?: InspirationUploadPolicy
+  categories: string[]
+  onClose: () => void
+  onSubmitted: () => void
+}) {
+  const { toast } = useApp()
+  const [step, setStep] = useState<'agreement' | 'form'>('agreement')
+  const [agreed, setAgreed] = useState(false)
+  const [title, setTitle] = useState('')
+  const [category, setCategory] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [kind, setKind] = useState<UploadKind>('single_image')
+  const [files, setFiles] = useState<UploadDraftFile[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const fileInput = useRef<HTMLInputElement>(null)
+  const previews = useRef<Set<string>>(new Set())
+
+  const clearPreviews = () => {
+    previews.current.forEach((url) => URL.revokeObjectURL(url))
+    previews.current.clear()
+  }
+
+  useEffect(() => {
+    if (open) {
+      setStep('agreement')
+      setAgreed(false)
+      setTitle('')
+      setCategory('')
+      setPrompt('')
+      setKind('single_image')
+      setFiles([])
+      setBusy(false)
+      setError('')
+      clearPreviews()
+    } else {
+      clearPreviews()
+      setFiles([])
+    }
+  }, [open])
+
+  useEffect(() => () => clearPreviews(), [])
+
+  const removeFile = (id: string) => {
+    setFiles((current) => {
+      const target = current.find((item) => item.id === id)
+      if (target) {
+        URL.revokeObjectURL(target.preview)
+        previews.current.delete(target.preview)
+      }
+      return current.filter((item) => item.id !== id)
+    })
+  }
+
+  const changeKind = (next: UploadKind) => {
+    setKind(next)
+    setError('')
+    clearPreviews()
+    setFiles([])
+  }
+
+  const addFiles = (picked: FileList | null) => {
+    if (!picked?.length || !policy) return
+    const list = Array.from(picked)
+    if (fileInput.current) fileInput.current.value = ''
+    const video = kind === 'video'
+    const max = video ? 1 : kind === 'single_image' ? 1 : policy.maxImages
+    const limitMB = video ? policy.maxVideoMB : policy.maxImageMB
+    if (list.length + files.length > max) {
+      setError(video || kind === 'single_image' ? `${UPLOAD_KINDS[kind].label}只能上传 1 个文件` : `图片组最多上传 ${max} 张图片`)
+      return
+    }
+    const extensions = video ? /\.(mp4|webm)$/i : /\.(jpe?g|png|webp|gif)$/i
+    const invalid = list.find((file) => !extensions.test(file.name) || file.size < 1 || file.size > limitMB * 1024 * 1024)
+    if (invalid) {
+      setError(`「${invalid.name}」格式不支持、内容为空或超过 ${limitMB} MB`)
+      return
+    }
+    const additions = list.map((file) => {
+      const preview = URL.createObjectURL(file)
+      previews.current.add(preview)
+      return { id: `${file.name}-${file.lastModified}-${Math.random().toString(36).slice(2, 8)}`, file, preview }
+    })
+    setError('')
+    setFiles((current) => [...current, ...additions])
+  }
+
+  const submit = async () => {
+    if (!policy || busy) return
+    if (!title.trim()) return setError('请填写作品标题')
+    if (!category.trim()) return setError('请填写作品分类')
+    if (!files.length) return setError('请至少上传 1 个投稿文件')
+    const form = new FormData()
+    form.set('title', title.trim())
+    form.set('category', category.trim())
+    form.set('prompt', prompt.trim())
+    form.set('kind', kind)
+    form.set('mediaOrder', JSON.stringify(files.map(() => '')))
+    form.set('agreementVersion', policy.version)
+    files.forEach((item) => form.append('files', item.file))
+    setBusy(true)
+    setError('')
+    try {
+      await api('/inspiration-uploads', { method: 'POST', body: form })
+      toast('已提交审核，可在「我的投稿」查看进度', 'success')
+      onClose()
+      onSubmitted()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '投稿失败，请稍后重试'
+      setError(message)
+      if (err instanceof ApiError && err.status === 409) {
+        setStep('agreement')
+        setAgreed(false)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const agreementStep = step === 'agreement'
+
+  return (
+    <Modal
+      open={open && Boolean(policy)}
+      title={agreementStep ? '上传灵感作品' : '填写作品资料'}
+      wide
+      className="inspiration-upload-modal"
+      closeDisabled={busy}
+      onClose={onClose}
+      footer={policy ? (
+        agreementStep ? (
+          <>
+            <button type="button" className="btn btn-outline" onClick={onClose}>取消</button>
+            <button type="button" className="btn btn-primary" disabled={!agreed} onClick={() => setStep('form')}>
+              同意并继续
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="btn btn-outline" disabled={busy} onClick={() => setStep('agreement')}>返回协议</button>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void submit()}>
+              {busy ? '提交中…' : '提交审核'}
+            </button>
+          </>
+        )
+      ) : null}
+    >
+      {!policy ? null : agreementStep ? (
+        <div className="inspiration-agreement">
+          {error ? <div className="inspiration-editor-error" role="alert">{error}</div> : null}
+          <div className="inspiration-agreement-head">
+            <strong>{policy.title}</strong>
+            <span>投稿作品需经过人工审核，通过后才会展示在灵感广场。</span>
+          </div>
+          <div className="inspiration-agreement-content" tabIndex={0}>{policy.content}</div>
+          <label className="inspiration-agreement-check">
+            <input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
+            <span>我已阅读并同意《{policy.title}》</span>
+          </label>
+        </div>
+      ) : (
+        <div className="inspiration-upload-form">
+          {error ? <div className="inspiration-editor-error" role="alert">{error}</div> : null}
+          <div className="grid-2">
+            <label className="field">
+              <span className="field-label">作品标题</span>
+              <input className="input" maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)}
+                placeholder="例如：雪山露营冲锋衣组图" />
+            </label>
+            <label className="field">
+              <span className="field-label">作品分类</span>
+              <input className="input" list="inspiration-upload-categories" maxLength={48} value={category}
+                onChange={(event) => setCategory(event.target.value)} placeholder="例如：户外服饰" />
+              <datalist id="inspiration-upload-categories">
+                {categories.map((item) => <option key={item} value={item} />)}
+              </datalist>
+            </label>
+          </div>
+          <div className="field">
+            <span className="field-label">作品类型</span>
+            <div className="inspiration-kind-tabs" role="group" aria-label="作品类型">
+              {(Object.keys(UPLOAD_KINDS) as UploadKind[]).map((item) => (
+                <button key={item} type="button" aria-pressed={kind === item} disabled={files.length > 0} onClick={() => changeKind(item)}>
+                  {UPLOAD_KINDS[item].label}
+                </button>
+              ))}
+            </div>
+            <span className="help-text">{UPLOAD_KINDS[kind].hint} 单张图片不超过 {policy.maxImageMB} MB，视频不超过 {policy.maxVideoMB} MB。</span>
+          </div>
+          <div className="inspiration-upload-picker">
+            <div>
+              <strong>投稿文件</strong>
+              <p>支持 JPG、PNG、WebP、GIF 图片或 MP4、WebM 视频。</p>
+            </div>
+            <button type="button" className="btn btn-outline btn-sm" onClick={() => fileInput.current?.click()}>
+              <PlusIcon size={15} />
+              选择文件
+            </button>
+            <input
+              ref={fileInput}
+              type="file"
+              hidden
+              accept={kind === 'video' ? '.mp4,.webm' : '.jpg,.jpeg,.png,.webp,.gif'}
+              multiple={kind === 'image'}
+              onChange={(event) => addFiles(event.target.files)}
+            />
+          </div>
+          {files.length ? (
+            <div className="inspiration-upload-previews">
+              {files.map((item) => (
+                <figure key={item.id}>
+                  {kind === 'video'
+                    ? <video src={item.preview} muted preload="metadata" />
+                    : <img src={item.preview} alt={item.file.name} />}
+                  <figcaption title={item.file.name}>{item.file.name}</figcaption>
+                  <button type="button" className="text-button danger" onClick={() => removeFile(item.id)}>移除</button>
+                </figure>
+              ))}
+            </div>
+          ) : (
+            <div className="inspiration-upload-empty">
+              <strong>还没有选择文件</strong>
+              <span>选择后会在这里预览，提交前可随时移除。</span>
+            </div>
+          )}
+          <label className="field">
+            <span className="field-label">
+              <span>创作说明（选填）</span>
+              <span className="help-text tabular">{prompt.length} / 4000</span>
+            </span>
+            <textarea
+              className="input"
+              rows={4}
+              maxLength={4000}
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              placeholder="介绍创作思路、提示词或使用场景，审核通过后会用于「做同款」。"
+            />
+          </label>
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+function InspirationSubmissionsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [items, setItems] = useState<MySubmission[]>([])
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!open) return
+    const request = new AbortController()
+    setLoading(true)
+    setError('')
+    api<MySubmission[]>('/inspiration-uploads', { signal: request.signal })
+      .then((data) => !request.signal.aborted && setItems(data))
+      .catch((err) => !request.signal.aborted && setError(err instanceof Error ? err.message : '投稿记录加载失败'))
+      .finally(() => !request.signal.aborted && setLoading(false))
+    return () => request.abort()
+  }, [open])
+
+  return (
+    <Modal open={open} title="我的投稿" wide onClose={onClose} footer={<button type="button" className="btn btn-outline" onClick={onClose}>关闭</button>}>
+      {loading ? <div className="inspiration-loading" role="status">正在加载投稿记录…</div>
+        : error ? <div className="inspiration-editor-error" role="alert">{error}</div>
+          : items.length ? (
+            <div className="inspiration-submission-list">
+              {items.map((item) => {
+                const status = item.published ? '已发布' : item.reviewStatus === 'rejected' ? '未通过' : '待审核'
+                return (
+                  <article key={item.id} className={`inspiration-submission ${status === '未通过' ? 'is-rejected' : ''}`}>
+                    <div className="inspiration-submission-cover">
+                      {item.coverUrl ? <img src={item.coverUrl} alt="" /> : <StudioIcon size={20} />}
+                    </div>
+                    <div className="inspiration-submission-copy">
+                      <strong>{item.title}</strong>
+                      <span>{item.category || '未分类'} · {mediaLabel(item)}</span>
+                      {item.reviewNote && !item.published ? <p>{item.reviewNote}</p> : null}
+                    </div>
+                    <span className={`badge ${item.published ? 'badge-success' : status === '未通过' ? 'badge-danger' : 'badge-warning'}`}>{status}</span>
+                  </article>
+                )
+              })}
+            </div>
+          ) : (
+            <div className="inspiration-upload-empty">
+              <strong>还没有投稿记录</strong>
+              <span>提交作品后可以在这里查看审核进度。</span>
+            </div>
+          )}
+    </Modal>
   )
 }
 

@@ -18,6 +18,7 @@ export type PublicConfig = {
   site: { name: string; logoUrl?: string; faviconUrl?: string }
   packages: CreditPackage[]
   models: ModelOption[]
+  inspirationUpload?: InspirationUploadPolicy
   collection: { creditsPerPage: number; enabled: boolean; platformPricing?: Record<string, number> }
   payments: {
     alipayEnabled: boolean
@@ -28,6 +29,16 @@ export type PublicConfig = {
     mockMode: boolean
     provider?: 'direct' | 'fyepay' | string
   }
+}
+
+export type InspirationUploadPolicy = {
+  enabled: boolean
+  title: string
+  content: string
+  version: string
+  maxImages: number
+  maxImageMB: number
+  maxVideoMB: number
 }
 
 export type CreditPackage = {

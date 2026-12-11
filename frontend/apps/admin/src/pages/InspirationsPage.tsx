@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api } from '../api'
+import { api, put } from '../api'
 import { useAdmin } from '../AppContext'
 import { Confirm, Empty, Modal } from '../components'
 import { CpuIcon, PlusIcon } from '../icons'
@@ -20,12 +20,19 @@ type Card = {
   mediaCount: number
   coverUrl: string
   published: boolean
+  reviewStatus: string
+  reviewNote: string
+  submittedName?: string
+  submittedAt?: string
+  submitter?: { id: number; phone: string; nickname?: string }
 }
 
 type Media = { id: string; name: string; url: string }
 type Detail = Card & { prompt: string; media: Media[]; coverIndex: number; revision: number }
 type DraftItem = { key: string; name: string; preview: string; file?: File }
 type Analysis = { title: string; prompt: string }
+type UploadSettings = { enabled: boolean; title: string; content: string }
+type SettingsPayload = { settings: Record<string, string> }
 
 type Draft = {
   id: number
@@ -101,6 +108,17 @@ export default function InspirationsPage() {
   const [confirmAnalysis, setConfirmAnalysis] = useState(false)
   const [error, setError] = useState('')
   const [statusTarget, setStatusTarget] = useState<Card | null>(null)
+  const [uploadSettings, setUploadSettings] = useState<UploadSettings | null>(null)
+  const [policyOpen, setPolicyOpen] = useState(false)
+  const [policyDraft, setPolicyDraft] = useState<UploadSettings>({ enabled: false, title: '', content: '' })
+  const [policyBusy, setPolicyBusy] = useState(false)
+  const [policyError, setPolicyError] = useState('')
+  const [settingsError, setSettingsError] = useState('')
+  const [reviewTarget, setReviewTarget] = useState<Card | null>(null)
+  const [reviewAction, setReviewAction] = useState<'approve' | 'reject'>('approve')
+  const [reviewNote, setReviewNote] = useState('')
+  const [reviewBusy, setReviewBusy] = useState(false)
+  const [reviewError, setReviewError] = useState('')
   const fileInput = useRef<HTMLInputElement>(null)
   const editRequest = useRef<AbortController | null>(null)
   const analysisRequest = useRef<AbortController | null>(null)
@@ -109,13 +127,29 @@ export default function InspirationsPage() {
   const load = useCallback(async () => {
     setLoading(true)
     setListError('')
-    try {
-      setItems(await api<Card[]>('/admin/inspirations'))
-    } catch (err) {
+    setSettingsError('')
+    const [listResult, settingsResult] = await Promise.allSettled([
+      api<Card[]>('/admin/inspirations'),
+      api<SettingsPayload>('/admin/settings'),
+    ])
+    if (listResult.status === 'fulfilled') {
+      setItems(listResult.value)
+    } else {
+      const err = listResult.reason
       setListError(err instanceof Error ? err.message : '灵感作品加载失败')
-    } finally {
-      setLoading(false)
     }
+    if (settingsResult.status === 'fulfilled') {
+      const settings = settingsResult.value.settings
+      setUploadSettings({
+        enabled: settings['inspiration.upload.enabled'] === 'true',
+        title: settings['inspiration.upload.title'] || '灵感作品上传协议',
+        content: settings['inspiration.upload.content'] || '',
+      })
+    } else {
+      const err = settingsResult.reason
+      setSettingsError(err instanceof Error ? err.message : '投稿协议加载失败')
+    }
+    setLoading(false)
   }, [])
 
   useEffect(() => {
@@ -301,6 +335,73 @@ export default function InspirationsPage() {
     }
   }
 
+  const openPolicy = () => {
+    setPolicyDraft(uploadSettings ?? {
+      enabled: false,
+      title: '灵感作品上传协议',
+      content: '',
+    })
+    setPolicyError('')
+    setPolicyOpen(true)
+  }
+
+  const savePolicy = async () => {
+    if (policyBusy) return
+    if (!policyDraft.title.trim()) {
+      setPolicyError('请填写上传协议标题')
+      return
+    }
+    if (!policyDraft.content.trim()) {
+      setPolicyError('请填写上传协议正文')
+      return
+    }
+    setPolicyBusy(true)
+    setPolicyError('')
+    try {
+      await put('/admin/settings', {
+        settings: {
+          'inspiration.upload.enabled': String(policyDraft.enabled),
+          'inspiration.upload.title': policyDraft.title.trim(),
+          'inspiration.upload.content': policyDraft.content.trim(),
+        },
+      })
+      const next = { ...policyDraft, title: policyDraft.title.trim(), content: policyDraft.content.trim() }
+      setUploadSettings(next)
+      setPolicyOpen(false)
+      toast(next.enabled ? '用户投稿已开启' : '用户投稿已关闭', 'success')
+    } catch (err) {
+      setPolicyError(err instanceof Error ? err.message : '协议保存失败')
+    } finally {
+      setPolicyBusy(false)
+    }
+  }
+
+  const openReview = (item: Card, action: 'approve' | 'reject') => {
+    setReviewTarget(item)
+    setReviewAction(action)
+    setReviewNote(action === 'reject' ? item.reviewNote || '' : '')
+    setReviewError('')
+  }
+
+  const submitReview = async () => {
+    if (!reviewTarget || reviewBusy) return
+    setReviewBusy(true)
+    setReviewError('')
+    try {
+      await api<Detail>(`/admin/inspirations/${reviewTarget.id}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ action: reviewAction, note: reviewNote.trim() }),
+      })
+      toast(reviewAction === 'approve' ? '作品已通过审核并发布' : '作品已驳回', 'success')
+      setReviewTarget(null)
+      await load()
+    } catch (err) {
+      setReviewError(err instanceof Error ? err.message : '审核失败')
+    } finally {
+      setReviewBusy(false)
+    }
+  }
+
   const workType = editing ? WORK_TYPES[editing.kind] : undefined
   const hasMedia = Boolean(editing?.media.length)
   const hasVideo = hasMedia && editing?.kind === 'video'
@@ -319,6 +420,29 @@ export default function InspirationsPage() {
         </button>
       </div>
 
+      <div className="aligned-card inspiration-policy-card">
+        <div className="inspiration-policy-copy">
+          <span className="badge badge-accent">用户投稿</span>
+          <div>
+            <strong>{uploadSettings?.title || '灵感作品上传协议'}</strong>
+            <p>{uploadSettings
+              ? uploadSettings.enabled
+                ? '已开启：前台灵感页会显示「上传作品」入口，用户同意协议后可提交审核。'
+                : '已关闭：前台不会显示上传入口，已提交的作品仍可在这里审核。'
+              : '正在读取投稿设置…'}</p>
+          </div>
+        </div>
+        <button type="button" className="btn btn-outline btn-sm" onClick={openPolicy}>
+          编辑协议
+        </button>
+      </div>
+      {settingsError ? (
+        <div className="inspiration-admin-feedback" role="alert">
+          <span>{settingsError}</span>
+          <button type="button" className="btn btn-outline btn-sm" onClick={() => void load()}>重试</button>
+        </div>
+      ) : null}
+
       {loading ? <div className="inspiration-admin-feedback" role="status">正在加载作品…</div> : listError ? (
         <div className="inspiration-admin-feedback" role="alert">
           <span>{listError}</span>
@@ -333,19 +457,39 @@ export default function InspirationsPage() {
                   ? <video src={item.coverUrl} muted preload="metadata" />
                   : <img src={item.coverUrl} alt={item.title} loading="lazy" />
                   : <span>暂无封面</span>}
-                <span className={`badge ${item.published ? 'badge-success' : 'badge-warning'}`}>
-                  {item.published ? '已发布' : '草稿'}
+                <span className={`badge ${item.published ? 'badge-success' : item.reviewStatus === 'rejected' ? 'badge-danger' : 'badge-warning'}`}>
+                  {item.published ? '已发布' : item.reviewStatus === 'rejected' ? '未通过' : item.submitter ? '待审核' : '草稿'}
                 </span>
               </div>
               <div className="inspiration-admin-copy">
                 <span>{item.kind === 'image' ? `${item.mediaCount} 张图片` : WORK_TYPES[item.kind].label} · {item.category || '未分类'}</span>
                 <h2>{item.title}</h2>
+                {item.submitter ? (
+                  <span className="inspiration-admin-submitter">
+                    用户投稿 · {item.submitter.nickname || item.submittedName || item.submitter.phone}
+                    {item.submittedAt ? ` · ${new Date(item.submittedAt).toLocaleString('zh-CN', { hour12: false })}` : ''}
+                  </span>
+                ) : null}
+                {item.reviewNote && !item.published ? <p className="inspiration-admin-note">{item.reviewNote}</p> : null}
               </div>
               <div className="inspiration-admin-actions">
                 <button type="button" className="btn btn-outline btn-sm" disabled={editorBusy || loadingEdit} onClick={() => void openEdit(item.id)}>编辑</button>
-                <button type="button" className={`btn btn-sm ${item.published ? 'btn-danger-outline' : 'btn-primary'}`} disabled={editorBusy || loadingEdit} onClick={() => setStatusTarget(item)}>
-                  {item.published ? '下架' : '发布'}
-                </button>
+                {item.submitter ? (
+                  <>
+                    {item.reviewStatus !== 'approved' ? (
+                      <button type="button" className="btn btn-primary btn-sm" disabled={editorBusy || loadingEdit || reviewBusy} onClick={() => openReview(item, 'approve')}>通过</button>
+                    ) : null}
+                    {item.reviewStatus !== 'rejected' ? (
+                      <button type="button" className="btn btn-danger-outline btn-sm" disabled={editorBusy || loadingEdit || reviewBusy} onClick={() => openReview(item, 'reject')}>
+                        {item.published ? '下架' : '驳回'}
+                      </button>
+                    ) : null}
+                  </>
+                ) : (
+                  <button type="button" className={`btn btn-sm ${item.published ? 'btn-danger-outline' : 'btn-primary'}`} disabled={editorBusy || loadingEdit} onClick={() => setStatusTarget(item)}>
+                    {item.published ? '下架' : '发布'}
+                  </button>
+                )}
               </div>
             </article>
           ))}
@@ -514,6 +658,104 @@ export default function InspirationsPage() {
         onCancel={() => setStatusTarget(null)}
         onConfirm={() => void togglePublish()}
       />
+
+      <Modal
+        open={policyOpen}
+        title="用户投稿与上传协议"
+        wide
+        busy={policyBusy}
+        closeDisabled={policyBusy}
+        onClose={() => setPolicyOpen(false)}
+        footer={(
+          <>
+            <button type="button" className="btn btn-outline" disabled={policyBusy} onClick={() => setPolicyOpen(false)}>取消</button>
+            <button type="button" className="btn btn-primary" disabled={policyBusy} onClick={() => void savePolicy()}>
+              {policyBusy ? '保存中…' : '保存配置'}
+            </button>
+          </>
+        )}
+      >
+        <fieldset className="inspiration-editor" disabled={policyBusy}>
+          {policyError ? <div className="inspiration-editor-error" role="alert">{policyError}</div> : null}
+          <div className="switch-row">
+            <div>
+              <strong>允许用户上传灵感作品</strong>
+              <div className="help-text">开启后，前台灵感页会显示「上传作品」入口。</div>
+            </div>
+            <button
+              type="button"
+              className={`toggle-pill ${policyDraft.enabled ? 'on' : ''}`}
+              onClick={() => setPolicyDraft((current) => ({ ...current, enabled: !current.enabled }))}
+              aria-label="切换用户上传入口"
+              aria-pressed={policyDraft.enabled}
+            />
+          </div>
+          <label className="field">
+            <span className="field-label">协议标题</span>
+            <input className="input" maxLength={120} value={policyDraft.title}
+              onChange={(event) => setPolicyDraft((current) => ({ ...current, title: event.target.value }))}
+              placeholder="例如：灵感作品上传协议" />
+          </label>
+          <label className="field">
+            <span className="field-label">
+              <span>协议正文</span>
+              <span className="help-text tabular">{policyDraft.content.length} / 8000</span>
+            </span>
+            <textarea
+              className="input"
+              rows={12}
+              maxLength={8000}
+              value={policyDraft.content}
+              onChange={(event) => setPolicyDraft((current) => ({ ...current, content: event.target.value }))}
+              placeholder="填写用户上传作品前需要阅读并同意的协议内容。"
+            />
+          </label>
+          <p className="help-text">
+            协议内容修改后版本会自动更新，用户需要重新阅读并同意最新版本才能提交作品。
+          </p>
+        </fieldset>
+      </Modal>
+
+      <Modal
+        open={Boolean(reviewTarget)}
+        title={reviewAction === 'approve' ? '通过投稿并发布' : reviewTarget?.published ? '下架用户投稿' : '驳回用户投稿'}
+        busy={reviewBusy}
+        closeDisabled={reviewBusy}
+        onClose={() => setReviewTarget(null)}
+        footer={(
+          <>
+            <button type="button" className="btn btn-outline" disabled={reviewBusy} onClick={() => setReviewTarget(null)}>取消</button>
+            <button
+              type="button"
+              className={`btn ${reviewAction === 'reject' ? 'btn-danger-outline' : 'btn-primary'}`}
+              disabled={reviewBusy}
+              onClick={() => void submitReview()}
+            >
+              {reviewBusy ? '处理中…' : reviewAction === 'approve' ? '通过并发布' : reviewTarget?.published ? '确认下架' : '确认驳回'}
+            </button>
+          </>
+        )}
+      >
+        <div className="inspiration-editor">
+          {reviewError ? <div className="inspiration-editor-error" role="alert">{reviewError}</div> : null}
+          <p className="help-text" style={{ margin: 0 }}>
+            {reviewAction === 'approve'
+              ? `「${reviewTarget?.title || ''}」通过后会立即展示在前台灵感页。`
+              : `「${reviewTarget?.title || ''}」将不会展示在前台，可填写原因供投稿用户查看。`}
+          </p>
+          <label className="field">
+            <span className="field-label">{reviewAction === 'approve' ? '审核备注（选填）' : '驳回原因（选填）'}</span>
+            <textarea
+              className="input"
+              rows={4}
+              maxLength={255}
+              value={reviewNote}
+              onChange={(event) => setReviewNote(event.target.value)}
+              placeholder={reviewAction === 'approve' ? '例如：画面清晰，主题符合灵感广场定位。' : '例如：图片含他人品牌标识，请替换后重新提交。'}
+            />
+          </label>
+        </div>
+      </Modal>
     </section>
   )
 }

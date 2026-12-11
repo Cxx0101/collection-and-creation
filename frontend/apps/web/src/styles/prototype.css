@@ -3799,6 +3799,16 @@
       font-weight: 650;
       letter-spacing: -0.03em;
     }
+    .inspiration-header-tools {
+      display: flex;
+      flex: 0 1 auto;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .inspiration-header-tools .inspiration-search { flex-basis: 360px; }
+    .inspiration-upload-entry { display: flex; flex-shrink: 0; gap: 7px; }
+    .inspiration-upload-entry .btn { white-space: nowrap; gap: 6px; }
     .inspiration-search {
       display: flex;
       flex: 0 1 380px;
@@ -4043,6 +4053,133 @@
       border-radius: 3px;
       background: var(--bg-subtle);
     }
+    .inspiration-agreement { display: grid; gap: 14px; }
+    .inspiration-upload-modal .btn:disabled { opacity: .42; cursor: not-allowed; }
+    .inspiration-agreement-head { display: grid; gap: 4px; }
+    .inspiration-agreement-head strong { font-size: 15px; }
+    .inspiration-agreement-head span { color: var(--muted); font-size: 12.5px; }
+    .inspiration-agreement-content {
+      max-height: min(46vh, 360px);
+      overflow: auto;
+      padding: 16px 18px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--ink-secondary);
+      background: var(--bg-subtle);
+      font-size: 13px;
+      line-height: 1.85;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .inspiration-agreement-content:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+    .inspiration-agreement-check {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-height: 44px;
+      color: var(--ink-secondary);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .inspiration-agreement-check input { width: 17px; height: 17px; flex-shrink: 0; accent-color: var(--ink); }
+    .inspiration-upload-form { display: grid; gap: 15px; }
+    .inspiration-kind-tabs {
+      display: flex;
+      width: fit-content;
+      max-width: 100%;
+      gap: 4px;
+      padding: 4px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--bg-subtle);
+      overflow-x: auto;
+    }
+    .inspiration-kind-tabs button {
+      min-height: 34px;
+      padding: 0 15px;
+      border-radius: 6px;
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    .inspiration-kind-tabs button[aria-pressed="true"] {
+      color: var(--ink);
+      background: var(--card);
+      box-shadow: 0 1px 3px rgba(17, 17, 17, .1);
+    }
+    .inspiration-kind-tabs button:disabled { opacity: .55; cursor: not-allowed; }
+    .inspiration-upload-picker {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 14px 16px;
+      border: 1px dashed var(--border-strong);
+      border-radius: 10px;
+      background: var(--bg-subtle);
+    }
+    .inspiration-upload-picker strong { display: block; font-size: 13px; }
+    .inspiration-upload-picker p { margin: 3px 0 0; color: var(--muted); font-size: 11.5px; }
+    .inspiration-upload-previews {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+      gap: 10px;
+    }
+    .inspiration-upload-previews figure {
+      position: relative;
+      display: grid;
+      gap: 5px;
+      margin: 0;
+      padding: 7px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--card);
+    }
+    .inspiration-upload-previews img,
+    .inspiration-upload-previews video {
+      display: block;
+      width: 100%;
+      aspect-ratio: 1;
+      border-radius: 6px;
+      background: var(--bg-subtle);
+      object-fit: cover;
+    }
+    .inspiration-upload-previews figcaption {
+      overflow: hidden;
+      color: var(--muted);
+      font-size: 11px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .inspiration-upload-previews .text-button { justify-self: start; font-size: 11.5px; }
+    .inspiration-submission-list { display: grid; gap: 10px; }
+    .inspiration-submission {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--card);
+    }
+    .inspiration-submission-cover {
+      display: grid;
+      width: 56px;
+      height: 56px;
+      flex-shrink: 0;
+      place-items: center;
+      overflow: hidden;
+      border-radius: 7px;
+      color: var(--muted);
+      background: var(--bg-subtle);
+    }
+    .inspiration-submission-cover img { width: 100%; height: 100%; object-fit: cover; }
+    .inspiration-submission-copy { display: grid; flex: 1; gap: 3px; min-width: 0; }
+    .inspiration-submission-copy strong { overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+    .inspiration-submission-copy span { color: var(--muted); font-size: 11.5px; }
+    .inspiration-submission-copy p { margin: 2px 0 0; color: var(--danger); font-size: 11.5px; overflow-wrap: anywhere; }
+    .inspiration-submission .badge { flex-shrink: 0; }
     @media (max-width: 1024px) {
       .inspiration-grid { --inspiration-columns: 3; }
     }
@@ -4052,8 +4189,15 @@
       .inspiration-grid { --inspiration-columns: 2; }
       .inspiration-header { align-items: stretch; flex-direction: column; gap: 10px; padding-top: 4px; }
       .inspiration-header h1 { font-size: 24px; }
+      .inspiration-header-tools { align-items: stretch; flex-direction: column; width: 100%; gap: 8px; }
       .inspiration-search { flex-basis: 44px; width: 100%; background: var(--bg-subtle); }
       .inspiration-search button { width: 44px; height: 44px; }
+      .inspiration-upload-entry { display: flex; width: 100%; }
+      .inspiration-upload-entry .btn { flex: 1; width: 100%; }
+      .inspiration-upload-picker { align-items: flex-start; flex-direction: column; }
+      .inspiration-upload-picker .btn { width: 100%; }
+      .inspiration-submission { align-items: flex-start; flex-wrap: wrap; }
+      .inspiration-submission .badge { margin-inline-start: 68px; }
       .inspiration-filter button { min-height: 44px; padding-inline: 16px; }
       .view-section.active.inspiration-detail { gap: 10px; padding-top: 0; }
       .inspiration-back { min-height: 44px; }

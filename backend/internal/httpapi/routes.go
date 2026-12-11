@@ -55,6 +55,8 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 
 			authed.GET("/models/catalog", s.ModelCatalog)
 			authed.GET("/inspirations/:id/prompt", s.GetInspirationPrompt)
+			authed.POST("/inspiration-uploads", s.SubmitInspiration)
+			authed.GET("/inspiration-uploads", s.ListMyInspirationUploads)
 
 			authed.GET("/credit/orders", s.ListMyOrders)
 			authed.POST("/credit/orders", s.CreateOrder)
@@ -133,6 +135,7 @@ func (s *Server) RegisterRoutes(r *gin.Engine) {
 			admin.POST("/inspirations", s.AdminSaveInspiration)
 			admin.POST("/inspirations/analyze", s.AdminAnalyzeInspiration)
 			admin.PUT("/inspirations/:id", s.AdminSaveInspiration)
+			admin.POST("/inspirations/:id/review", s.AdminReviewInspiration)
 			admin.GET("/trend", s.AdminTrend)
 			admin.GET("/users", s.AdminListUsers)
 			admin.POST("/users", s.AdminCreateUser)

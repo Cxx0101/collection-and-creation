@@ -229,26 +229,66 @@ func (s *Server) AdminListInspirations(c *gin.Context) {
 		FailWithError(c, http.StatusInternalServerError, "灵感列表加载失败", err)
 		return
 	}
+	submitterIDs := make([]uint, 0, len(rows))
+	for _, row := range rows {
+		if row.SubmitterID != nil {
+			submitterIDs = append(submitterIDs, *row.SubmitterID)
+		}
+	}
+	submitters, err := userBriefMap(s, submitterIDs)
+	if err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "投稿用户信息加载失败", err)
+		return
+	}
 	type listItem struct {
 		inspirationCard
-		Published bool `json:"published"`
+		Published     bool       `json:"published"`
+		ReviewStatus  string     `json:"reviewStatus"`
+		ReviewNote    string     `json:"reviewNote"`
+		Submitter     gin.H      `json:"submitter,omitempty"`
+		SubmittedName string     `json:"submittedName,omitempty"`
+		SubmittedAt   *time.Time `json:"submittedAt,omitempty"`
 	}
 	items := make([]listItem, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, listItem{inspirationCardView(row, true), row.PublishedAt != nil})
+		item := listItem{
+			inspirationCard: inspirationCardView(row, true),
+			Published:       row.PublishedAt != nil,
+			ReviewStatus:    inspirationReviewStatus(row),
+			ReviewNote:      row.ReviewNote,
+			SubmittedName:   row.SubmitterName,
+		}
+		if row.SubmitterID != nil {
+			item.Submitter = submitters[*row.SubmitterID]
+			created := row.CreatedAt
+			item.SubmittedAt = &created
+		}
+		items = append(items, item)
 	}
 	OK(c, items)
 }
 
 func adminInspirationDetail(row models.Inspiration) any {
+	var submittedAt *time.Time
+	if row.SubmitterID != nil {
+		created := row.CreatedAt
+		submittedAt = &created
+	}
 	return struct {
 		inspirationCard
-		Prompt     string                 `json:"prompt"`
-		Media      []inspirationMediaView `json:"media"`
-		CoverIndex int                    `json:"coverIndex"`
-		Revision   uint                   `json:"revision"`
-		Published  bool                   `json:"published"`
-	}{inspirationCardView(row, true), row.Prompt, inspirationMediaViews(row, true), row.CoverIndex, row.Revision, row.PublishedAt != nil}
+		Prompt        string                 `json:"prompt"`
+		Media         []inspirationMediaView `json:"media"`
+		CoverIndex    int                    `json:"coverIndex"`
+		Revision      uint                   `json:"revision"`
+		Published     bool                   `json:"published"`
+		ReviewStatus  string                 `json:"reviewStatus"`
+		ReviewNote    string                 `json:"reviewNote"`
+		SubmitterID   *uint                  `json:"submitterId,omitempty"`
+		SubmittedName string                 `json:"submittedName,omitempty"`
+		SubmittedAt   *time.Time             `json:"submittedAt,omitempty"`
+	}{inspirationCardView(row, true), row.Prompt, inspirationMediaViews(row, true), row.CoverIndex,
+		row.Revision, row.PublishedAt != nil, inspirationReviewStatus(row), row.ReviewNote,
+		row.SubmitterID, row.SubmitterName, submittedAt}
 }
 
 func (s *Server) AdminGetInspiration(c *gin.Context) {
@@ -332,12 +372,15 @@ func (s *Server) AdminSaveInspiration(c *gin.Context) {
 		now := time.Now()
 		row.PublishedAt = &now
 	}
+	if row.SubmitterID != nil && published {
+		row.ReviewStatus = "approved"
+	}
 	row.Revision++
 	if row.ID == 0 {
 		err = s.DB.Create(&row).Error
 	} else {
 		result := s.DB.Model(&row).Where("revision = ?", row.Revision-1).Select(
-			"Title", "Category", "Kind", "Prompt", "Media", "CoverIndex", "PublishedAt", "Revision", "UpdatedAt",
+			"Title", "Category", "Kind", "Prompt", "Media", "CoverIndex", "ReviewStatus", "PublishedAt", "Revision", "UpdatedAt",
 		).Updates(&row)
 		err = result.Error
 		if err == nil && result.RowsAffected == 0 {

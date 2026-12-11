@@ -363,17 +363,24 @@ type CloneDraft struct {
 }
 
 type Inspiration struct {
-	ID          uint               `gorm:"primaryKey"`
-	Title       string             `gorm:"size:120"`
-	Category    string             `gorm:"size:48"`
-	Kind        string             `gorm:"size:10;index"`
-	Prompt      string             `gorm:"type:text"`
-	Media       []InspirationMedia `gorm:"serializer:json;type:text"`
-	CoverIndex  int
-	Revision    uint
-	PublishedAt *time.Time `gorm:"index"`
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ID                  uint               `gorm:"primaryKey"`
+	Title               string             `gorm:"size:120"`
+	Category            string             `gorm:"size:48"`
+	Kind                string             `gorm:"size:16;index"`
+	Prompt              string             `gorm:"type:text"`
+	Media               []InspirationMedia `gorm:"serializer:json;type:text"`
+	CoverIndex          int
+	Revision            uint
+	SubmitterID         *uint  `gorm:"index"`
+	SubmitterName       string `gorm:"size:64"`
+	ReviewStatus        string `gorm:"size:16;index"`
+	ReviewNote          string `gorm:"size:255"`
+	AgreementTitle      string `gorm:"size:120"`
+	AgreementHash       string `gorm:"size:64"`
+	AgreementAcceptedAt *time.Time
+	PublishedAt         *time.Time `gorm:"index"`
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
 }
 
 type InspirationMedia struct {

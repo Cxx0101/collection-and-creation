@@ -21,6 +21,7 @@ var editableSettings = map[string]bool{
 	"registration.giftCredits": true, "registration.contactAdmin": true,
 	"sms.signName": true, "sms.templateCode": true,
 	"models.defaultImage": true, "models.defaultUnderstanding": true,
+	"inspiration.upload.enabled": true, "inspiration.upload.title": true, "inspiration.upload.content": true,
 	"payment.mockMode":       true,
 	"payment.alipay.enabled": true, "payment.alipay.appId": true,
 	"payment.alipay.privateKey": true, "payment.alipay.publicKey": true,
@@ -64,6 +65,20 @@ func normalizeEditableSetting(db *gorm.DB, key string, value interface{}) (strin
 	case key == "sms.signName" || key == "sms.templateCode":
 		if utf8.RuneCountInString(text) > 64 {
 			return "", false, fmt.Errorf("配置项 %s 最多 64 个字符", key)
+		}
+	case key == "inspiration.upload.title":
+		if text == "" {
+			text = inspirationUploadTitleDefault
+		}
+		if utf8.RuneCountInString(text) > 120 {
+			return "", false, errors.New("上传协议标题最多 120 个字符")
+		}
+	case key == "inspiration.upload.content":
+		if text == "" {
+			return "", false, errors.New("上传协议正文不能为空")
+		}
+		if utf8.RuneCountInString(text) > inspirationUploadContentMax {
+			return "", false, fmt.Errorf("上传协议正文最多 %d 个字符", inspirationUploadContentMax)
 		}
 	case key == "models.defaultImage" || key == "models.defaultUnderstanding":
 		if text != "" {
