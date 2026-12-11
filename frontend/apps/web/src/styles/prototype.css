@@ -2903,11 +2903,11 @@
 
     .modal-backdrop { position: fixed; inset: 0; background: rgba(9, 9, 11, 0.52); z-index: 80; display: none; align-items: center; justify-content: center; padding: 20px; }
     .modal-backdrop.open { display: flex; }
-    .modal-box { background: #FFFFFF; border: 1px solid var(--border); border-radius: 18px; width: 100%; max-width: 620px; max-height: 90vh; overflow-y: auto; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; }
+    .modal-box { background: #FFFFFF; border: 1px solid var(--border); border-radius: 18px; width: 100%; max-width: 620px; max-height: 90vh; overflow: hidden; box-shadow: var(--shadow-lg); display: flex; flex-direction: column; }
     .modal-box.wide { max-width: 860px; }
     .modal-head { padding: 18px 22px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; position: sticky; top: 0; background: #FFFFFF; z-index: 2; }
     .modal-head h3 { margin: 0; font-size: 17px; font-weight: 600; }
-    .modal-body { padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; }
+    .modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; }
     .modal-foot { padding: 14px 22px; border-top: 1px solid var(--border); display: flex; align-items: center; justify-content: flex-end; gap: 10px; background: #FAFAFA; position: sticky; bottom: 0; }
     .asset-picker-upload { margin-right: auto; }
     .asset-picker-selection-count { font-size: 12px; color: var(--muted); font-weight: 600; white-space: nowrap; }
