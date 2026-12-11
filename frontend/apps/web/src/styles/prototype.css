@@ -2537,7 +2537,8 @@
     .param-ratio-btn.is-adaptive { grid-column: 1 / -1; flex-direction: row; min-height: 34px; gap: 6px; padding: 4px 10px; }
     .param-ratio-btn.is-adaptive small { color: var(--muted); font-weight: 500; font-size: 11px; }
     .param-ratio-btn:hover:not(:disabled) { background: #FFFFFF; color: var(--ink); }
-    .param-ratio-btn.active { background: var(--bg-subtle); border-color: var(--border-strong); color: var(--ink); font-weight: 600; }
+    .param-ratio-btn.active,
+    .param-ratio-btn.active:hover:not(:disabled) { background: var(--primary); border-color: var(--primary); color: #FFFFFF; font-weight: 600; }
     .param-ratio-btn:disabled { opacity: 0.42; cursor: not-allowed; }
     .param-seg-row {
       display: grid;
@@ -2575,8 +2576,9 @@
       white-space: nowrap;
     }
     .param-seg-btn:hover:not(:disabled) { background: #FFFFFF; color: var(--ink); }
-    .param-seg-btn.active { background: var(--bg-subtle); border-color: var(--border-strong); color: var(--ink); font-weight: 600; }
-    .param-seg-btn.active small { color: var(--accent); }
+    .param-seg-btn.active,
+    .param-seg-btn.active:hover:not(:disabled) { background: var(--primary); border-color: var(--primary); color: #FFFFFF; font-weight: 600; }
+    .param-seg-btn.active small { color: rgba(255, 255, 255, 0.72); }
     .param-seg-btn:disabled { opacity: 0.4; cursor: not-allowed; }
     .param-dim-grid { display: grid; grid-template-columns: minmax(0, 1fr) 28px minmax(0, 1fr) auto; align-items: center; gap: 6px; }
     .param-dim-box {
