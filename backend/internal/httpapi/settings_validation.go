@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -22,6 +23,7 @@ var editableSettings = map[string]bool{
 	"sms.signName": true, "sms.templateCode": true,
 	"models.defaultImage": true, "models.defaultUnderstanding": true,
 	"inspiration.upload.enabled": true, "inspiration.upload.title": true, "inspiration.upload.content": true,
+	"inspiration.categories": true,
 	"payment.mockMode":       true,
 	"payment.alipay.enabled": true, "payment.alipay.appId": true,
 	"payment.alipay.privateKey": true, "payment.alipay.publicKey": true,
@@ -80,6 +82,35 @@ func normalizeEditableSetting(db *gorm.DB, key string, value interface{}) (strin
 		if utf8.RuneCountInString(text) > inspirationUploadContentMax {
 			return "", false, fmt.Errorf("上传协议正文最多 %d 个字符", inspirationUploadContentMax)
 		}
+	case key == "inspiration.categories":
+		if text == "" {
+			text = "[]"
+		}
+		var list []string
+		if err := json.Unmarshal([]byte(text), &list); err != nil {
+			return "", false, errors.New("灵感分类配置格式错误")
+		}
+		if len(list) > 60 {
+			return "", false, errors.New("灵感分类最多 60 个")
+		}
+		seen := make(map[string]bool, len(list))
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			item = strings.TrimSpace(item)
+			if item == "" || seen[item] {
+				continue
+			}
+			if utf8.RuneCountInString(item) > 48 {
+				return "", false, fmt.Errorf("分类「%s」超过 48 个字符", item)
+			}
+			seen[item] = true
+			out = append(out, item)
+		}
+		encoded, err := json.Marshal(out)
+		if err != nil {
+			return "", false, errors.New("灵感分类配置保存失败")
+		}
+		text = string(encoded)
 	case key == "models.defaultImage" || key == "models.defaultUnderstanding":
 		if text != "" {
 			capability := "image"

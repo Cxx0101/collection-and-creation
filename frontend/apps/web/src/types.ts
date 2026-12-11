@@ -36,6 +36,7 @@ export type InspirationUploadPolicy = {
   title: string
   content: string
   version: string
+  categories?: string[]
   maxImages: number
   maxImageMB: number
   maxVideoMB: number

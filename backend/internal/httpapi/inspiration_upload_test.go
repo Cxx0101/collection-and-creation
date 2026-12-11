@@ -45,7 +45,7 @@ func TestInspirationReviewStatus(t *testing.T) {
 }
 
 func TestInspirationUploadSettingsValidation(t *testing.T) {
-	for _, key := range []string{"inspiration.upload.enabled", "inspiration.upload.title", "inspiration.upload.content"} {
+	for _, key := range []string{"inspiration.upload.enabled", "inspiration.upload.title", "inspiration.upload.content", "inspiration.categories"} {
 		if !editableSettings[key] {
 			t.Fatalf("setting %s must be editable from the admin console", key)
 		}
@@ -64,6 +64,19 @@ func TestInspirationUploadSettingsValidation(t *testing.T) {
 	}
 	if _, _, err := normalizeEditableSetting(nil, "inspiration.upload.content", strings.Repeat("字", inspirationUploadContentMax+1)); err == nil {
 		t.Fatal("oversized agreement content must be rejected")
+	}
+	text, _, err := normalizeEditableSetting(nil, "inspiration.categories", `[" 户外服饰 ","户外服饰","","IP"]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != `["户外服饰","IP"]` {
+		t.Fatalf("normalized categories = %s", text)
+	}
+	if _, _, err := normalizeEditableSetting(nil, "inspiration.categories", `"户外服饰"`); err == nil {
+		t.Fatal("categories must be a JSON array")
+	}
+	if _, _, err := normalizeEditableSetting(nil, "inspiration.categories", `["`+strings.Repeat("字", 49)+`"]`); err == nil {
+		t.Fatal("oversized category name must be rejected")
 	}
 }
 

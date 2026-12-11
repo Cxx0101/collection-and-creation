@@ -113,6 +113,10 @@ export default function InspirationsPage() {
   const [policyDraft, setPolicyDraft] = useState<UploadSettings>({ enabled: false, title: '', content: '' })
   const [policyBusy, setPolicyBusy] = useState(false)
   const [policyError, setPolicyError] = useState('')
+  const [categories, setCategories] = useState<string[]>([])
+  const [categoryDraft, setCategoryDraft] = useState('')
+  const [categoryBusy, setCategoryBusy] = useState(false)
+  const [categoryError, setCategoryError] = useState('')
   const [settingsError, setSettingsError] = useState('')
   const [reviewTarget, setReviewTarget] = useState<Card | null>(null)
   const [reviewAction, setReviewAction] = useState<'approve' | 'reject'>('approve')
@@ -132,8 +136,10 @@ export default function InspirationsPage() {
       api<Card[]>('/admin/inspirations'),
       api<SettingsPayload>('/admin/settings'),
     ])
+    let loadedItems: Card[] = []
     if (listResult.status === 'fulfilled') {
-      setItems(listResult.value)
+      loadedItems = listResult.value
+      setItems(loadedItems)
     } else {
       const err = listResult.reason
       setListError(err instanceof Error ? err.message : '灵感作品加载失败')
@@ -145,6 +151,17 @@ export default function InspirationsPage() {
         title: settings['inspiration.upload.title'] || '灵感作品上传协议',
         content: settings['inspiration.upload.content'] || '',
       })
+      let stored: string[] = []
+      try {
+        const parsed = JSON.parse(settings['inspiration.categories'] || '[]')
+        if (Array.isArray(parsed)) {
+          stored = parsed.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim())
+        }
+      } catch {
+        stored = []
+      }
+      const used = loadedItems.map((item) => item.category.trim()).filter(Boolean)
+      setCategories(Array.from(new Set([...stored, ...used])))
     } else {
       const err = settingsResult.reason
       setSettingsError(err instanceof Error ? err.message : '投稿协议加载失败')
@@ -383,6 +400,39 @@ export default function InspirationsPage() {
     setReviewError('')
   }
 
+  const persistCategories = async (next: string[]) => {
+    if (categoryBusy) return
+    setCategoryBusy(true)
+    setCategoryError('')
+    try {
+      await put('/admin/settings', { settings: { 'inspiration.categories': JSON.stringify(next) } })
+      setCategories(next)
+      toast('灵感分类已更新', 'success')
+    } catch (err) {
+      setCategoryError(err instanceof Error ? err.message : '分类保存失败')
+    } finally {
+      setCategoryBusy(false)
+    }
+  }
+
+  const addCategory = () => {
+    const name = categoryDraft.trim()
+    if (!name) {
+      setCategoryError('请输入分类名称')
+      return
+    }
+    if (name.length > 48) {
+      setCategoryError('分类名称最多 48 个字')
+      return
+    }
+    if (categories.includes(name)) {
+      setCategoryError('该分类已存在')
+      return
+    }
+    setCategoryDraft('')
+    void persistCategories([...categories, name])
+  }
+
   const submitReview = async () => {
     if (!reviewTarget || reviewBusy) return
     setReviewBusy(true)
@@ -404,6 +454,7 @@ export default function InspirationsPage() {
 
   const workType = editing ? WORK_TYPES[editing.kind] : undefined
   const hasMedia = Boolean(editing?.media.length)
+  const categoryOptions = Array.from(new Set([...categories, editing?.category.trim() || ''].filter(Boolean)))
   const hasVideo = hasMedia && editing?.kind === 'video'
   const editorBusy = saving || analyzing || confirmAnalysis
 
@@ -436,6 +487,52 @@ export default function InspirationsPage() {
           编辑协议
         </button>
       </div>
+
+      <div className="aligned-card inspiration-category-card">
+        <div className="inspiration-category-title">
+          <span className="badge badge-accent">分类</span>
+          <div>
+            <strong>灵感分类</strong>
+            <p>新建后可在新增或编辑作品时直接选择，已发布作品的分类会自动收录。</p>
+          </div>
+        </div>
+        <div className="inspiration-category-chips">
+          {categories.length ? categories.map((name) => (
+            <span className="inspiration-category-chip" key={name}>
+              {name}
+              <button
+                type="button"
+                aria-label={`删除分类：${name}`}
+                disabled={categoryBusy}
+                onClick={() => void persistCategories(categories.filter((item) => item !== name))}
+              >
+                ×
+              </button>
+            </span>
+          )) : <span className="help-text">还没有分类，先新建一个。</span>}
+        </div>
+        <div className="inspiration-category-form">
+          <input
+            className="input"
+            maxLength={48}
+            value={categoryDraft}
+            placeholder="新分类名称，例如：户外服饰"
+            onChange={(event) => setCategoryDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                addCategory()
+              }
+            }}
+          />
+          <button type="button" className="btn btn-outline btn-sm" disabled={categoryBusy} onClick={addCategory}>
+            <PlusIcon size={15} />
+            新建分类
+          </button>
+        </div>
+        {categoryError ? <div className="inspiration-admin-feedback" role="alert">{categoryError}</div> : null}
+      </div>
+
       {settingsError ? (
         <div className="inspiration-admin-feedback" role="alert">
           <span>{settingsError}</span>
@@ -529,10 +626,14 @@ export default function InspirationsPage() {
                 <span className="field-label">作品标题</span>
                 <input className="input" maxLength={120} value={editing.title} onChange={(event) => setEditing({ ...editing, title: event.target.value })} placeholder="例如：雪山露营冲锋衣组图" />
               </label>
-              <label className="field">
-                <span className="field-label">分类</span>
-                <input className="input" maxLength={48} value={editing.category} onChange={(event) => setEditing({ ...editing, category: event.target.value })} placeholder="例如：户外服饰" />
-              </label>
+              <div className="field">
+                <label className="field-label" htmlFor="inspiration-category">分类</label>
+                <Select id="inspiration-category" value={editing.category} disabled={editorBusy}
+                  onChange={(event) => setEditing({ ...editing, category: event.target.value })}>
+                  <option value="">未分类</option>
+                  {categoryOptions.map((name) => <option key={name} value={name}>{name}</option>)}
+                </Select>
+              </div>
             </div>
             <div className="grid-2">
               <div className="field">

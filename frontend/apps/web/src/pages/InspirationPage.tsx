@@ -215,7 +215,7 @@ export function InspirationPage() {
       <InspirationUploadDialog
         open={uploadOpen}
         policy={uploadPolicy}
-        categories={categories}
+        categories={[...new Set([...(uploadPolicy?.categories ?? []), ...categories])]}
         onClose={() => setUploadOpen(false)}
         onSubmitted={() => setSubmissionsOpen(true)}
       />

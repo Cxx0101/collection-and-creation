@@ -278,7 +278,27 @@ func (s *Server) inspirationUploadPolicyView() gin.H {
 	enabled, title, content, version := inspirationUploadPolicyFrom(s)
 	return gin.H{
 		"enabled": enabled, "title": title, "content": content, "version": version,
-		"maxImages": inspirationImageLimit, "maxImageMB": inspirationImageBytes / (1024 * 1024),
+		"categories": inspirationCategories(s),
+		"maxImages":  inspirationImageLimit, "maxImageMB": inspirationImageBytes / (1024 * 1024),
 		"maxVideoMB": inspirationVideoBytes / (1024 * 1024),
 	}
+}
+
+func inspirationCategories(server *Server) []string {
+	raw := strings.TrimSpace(server.Setting("inspiration.categories", "[]"))
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return []string{}
+	}
+	seen := make(map[string]bool, len(list))
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		item = strings.TrimSpace(item)
+		if item == "" || seen[item] || utf8.RuneCountInString(item) > 48 {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+	}
+	return out
 }

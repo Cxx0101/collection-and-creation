@@ -360,6 +360,18 @@
     .inspiration-policy-copy > div { display: grid; gap: 3px; min-width: 0; }
     .inspiration-policy-copy strong { font-size: 14px; }
     .inspiration-policy-copy p { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .inspiration-category-card { display: grid; gap: 12px; margin-bottom: 14px; padding: 15px 18px; }
+    .inspiration-category-title { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+    .inspiration-category-title > div { display: grid; gap: 3px; min-width: 0; }
+    .inspiration-category-title strong { font-size: 14px; }
+    .inspiration-category-title p { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .inspiration-category-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+    .inspiration-category-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px 5px 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-subtle); font-size: 12px; }
+    .inspiration-category-chip button { display: grid; width: 22px; height: 22px; place-items: center; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer; }
+    .inspiration-category-chip button:hover { background: rgba(24, 24, 27, 0.08); color: var(--ink); }
+    .inspiration-category-chip button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .inspiration-category-form { display: flex; align-items: center; gap: 8px; max-width: 440px; }
+    .inspiration-category-form .input { flex: 1; min-width: 0; }
     .inspiration-admin-card { width: 100%; max-width: 270px; padding: 0; overflow: hidden; gap: 0; }
     .inspiration-admin-cover { position: relative; flex: 0 0 156px; height: 156px; min-height: 0; overflow: hidden; background: var(--bg-subtle); }
     .inspiration-admin-cover img,
@@ -439,6 +451,7 @@
       .branding-media-grid { grid-template-columns: 1fr; }
       .inspiration-policy-card { align-items: stretch; flex-direction: column; }
       .inspiration-policy-card .btn { width: 100%; }
+      .inspiration-category-form { align-items: stretch; flex-direction: column; max-width: none; }
       .inspiration-media-editor { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .inspiration-upload-head { align-items: flex-start; flex-direction: column; }
     }

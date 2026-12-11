@@ -26,6 +26,7 @@ func (s *Server) Seed() error {
 		"inspiration.upload.enabled":       "true",
 		"inspiration.upload.title":         inspirationUploadTitleDefault,
 		"inspiration.upload.content":       inspirationAgreementDefault,
+		"inspiration.categories":           "[]",
 		"payment.alipay.enabled":           "false",
 		"payment.wechat.enabled":           "false",
 		"payment.mockMode":                 "true",
