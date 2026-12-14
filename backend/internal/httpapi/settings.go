@@ -2,11 +2,45 @@ package httpapi
 
 import (
 	"strconv"
+	"time"
 
 	"sparkstudio/backend/internal/models"
 )
 
+const settingsCacheTTL = 30 * time.Second
+
+func (s *Server) loadSettingsMap() map[string]string {
+	now := time.Now()
+	s.settingsMu.RLock()
+	if s.settingsCache != nil && now.Before(s.settingsExpires) {
+		cached := s.settingsCache
+		s.settingsMu.RUnlock()
+		return cached
+	}
+	s.settingsMu.RUnlock()
+
+	var rows []models.SystemSetting
+	if err := s.DB.Select("`key`, value").Find(&rows).Error; err != nil {
+		return nil
+	}
+	next := make(map[string]string, len(rows))
+	for _, row := range rows {
+		next[row.Key] = row.Value
+	}
+	s.settingsMu.Lock()
+	s.settingsCache = next
+	s.settingsExpires = time.Now().Add(settingsCacheTTL)
+	s.settingsMu.Unlock()
+	return next
+}
+
 func (s *Server) Setting(key, def string) string {
+	if cached := s.loadSettingsMap(); cached != nil {
+		if value := cached[key]; value != "" {
+			return value
+		}
+		return def
+	}
 	var v models.SystemSetting
 	if err := s.DB.Where("`key` = ?", key).First(&v).Error; err != nil {
 		return def
@@ -18,7 +52,11 @@ func (s *Server) Setting(key, def string) string {
 }
 
 func (s *Server) SetSetting(key, value string) error {
-	return s.DB.Save(&models.SystemSetting{Key: key, Value: value}).Error
+	if err := s.DB.Save(&models.SystemSetting{Key: key, Value: value}).Error; err != nil {
+		return err
+	}
+	s.invalidateSettingsCache()
+	return nil
 }
 
 func (s *Server) SettingBool(key string, def bool) bool {

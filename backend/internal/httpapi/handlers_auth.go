@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -112,14 +113,79 @@ type loginReq struct {
 	Password string `json:"password"`
 }
 
+type loginFailBucket struct {
+	count   int
+	resetAt time.Time
+}
+
+var (
+	loginLimitMu      sync.Mutex
+	loginFailBuckets  = map[string]*loginFailBucket{}
+	loginFailWindow   = 15 * time.Minute
+	loginFailMaxTries = 8
+)
+
+func loginLimitKey(phone, ip string) string {
+	return phone + "|" + ip
+}
+
+func loginRateLimited(phone, ip string) bool {
+	key := loginLimitKey(phone, ip)
+	now := time.Now()
+	loginLimitMu.Lock()
+	defer loginLimitMu.Unlock()
+	bucket, ok := loginFailBuckets[key]
+	if !ok {
+		return false
+	}
+	if !now.Before(bucket.resetAt) {
+		delete(loginFailBuckets, key)
+		return false
+	}
+	return bucket.count >= loginFailMaxTries
+}
+
+func recordLoginFailure(phone, ip string) {
+	key := loginLimitKey(phone, ip)
+	now := time.Now()
+	loginLimitMu.Lock()
+	defer loginLimitMu.Unlock()
+	if len(loginFailBuckets) > 4096 {
+		for k, b := range loginFailBuckets {
+			if !now.Before(b.resetAt) {
+				delete(loginFailBuckets, k)
+			}
+		}
+	}
+	bucket, ok := loginFailBuckets[key]
+	if !ok || !now.Before(bucket.resetAt) {
+		loginFailBuckets[key] = &loginFailBucket{count: 1, resetAt: now.Add(loginFailWindow)}
+		return
+	}
+	bucket.count++
+}
+
+func clearLoginFailures(phone, ip string) {
+	loginLimitMu.Lock()
+	delete(loginFailBuckets, loginLimitKey(phone, ip))
+	loginLimitMu.Unlock()
+}
+
 func (s *Server) Login(c *gin.Context) {
 	var req loginReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		FailBind(c, err, "登录请求参数格式错误")
 		return
 	}
+	phone := strings.TrimSpace(req.Phone)
+	clientIP := c.ClientIP()
+	if loginRateLimited(phone, clientIP) {
+		Fail(c, http.StatusTooManyRequests, "登录失败次数过多，请 15 分钟后再试")
+		return
+	}
 	var u models.User
-	if err := s.DB.Where("phone = ?", strings.TrimSpace(req.Phone)).First(&u).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := s.DB.Where("phone = ?", phone).First(&u).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+		recordLoginFailure(phone, clientIP)
 		Fail(c, 401, "手机号或密码错误")
 		return
 	} else if err != nil {
@@ -127,9 +193,11 @@ func (s *Server) Login(c *gin.Context) {
 		return
 	}
 	if !auth.CheckPassword(u.PasswordHash, req.Password) {
+		recordLoginFailure(phone, clientIP)
 		Fail(c, 401, "手机号或密码错误")
 		return
 	}
+	clearLoginFailures(phone, clientIP)
 	if u.Status != "active" {
 		Fail(c, 403, "账号已被禁用，请联系管理员")
 		return

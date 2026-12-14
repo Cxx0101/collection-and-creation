@@ -328,9 +328,5 @@ func firstNonBlank(values ...string) string {
 }
 
 func truncateText(value string, limit int) string {
-	value = strings.TrimSpace(value)
-	if len(value) <= limit {
-		return value
-	}
-	return value[:limit] + "…"
+	return truncateRunes(strings.TrimSpace(value), limit)
 }

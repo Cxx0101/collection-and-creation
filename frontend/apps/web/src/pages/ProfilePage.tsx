@@ -228,7 +228,7 @@ export default function ProfilePage() {
           .map((modelId) => ({ modelId, displayName: modelId, capability: provider?.capability || 'image' })))
     setProviderEdit(provider || null)
     setProviderForm(
-      provider && provider.modelConfigs?.length
+      provider
         ? {
             provider: provider.provider,
             displayName: provider.displayName,
@@ -236,7 +236,7 @@ export default function ProfilePage() {
             apiKey: '',
             secretKey: '',
             models: '',
-            capability: provider.modelConfigs[0].capability,
+            capability: provider.modelConfigs?.[0]?.capability || provider.capability || 'image',
             enabled: provider.enabled,
           }
         : EMPTY_PROVIDER,
@@ -459,13 +459,23 @@ export default function ProfilePage() {
 
   const toggleProvider = async (provider: UserProvider) => {
     try {
+      const modelConfigs = provider.modelConfigs?.length
+        ? provider.modelConfigs
+        : (provider.models || '')
+            .split(',')
+            .map((model) => model.trim())
+            .filter(Boolean)
+            .map((modelId) => ({ modelId, displayName: modelId, capability: provider.capability || 'image' }))
       await put(`/profile/providers/${provider.id}`, {
-        ...providerPayload(!provider.enabled),
+        provider: provider.provider,
+        displayName: provider.displayName,
+        baseUrl: provider.baseUrl,
         models: provider.models,
-        capability: provider.capability,
-        modelConfigs: provider.modelConfigs,
+        capability: provider.capability || modelConfigs[0]?.capability || 'image',
+        modelConfigs,
         apiKey: '',
         secretKey: '',
+        enabled: !provider.enabled,
       })
       window.dispatchEvent(new CustomEvent('sparkstudio:models-updated'))
       await load()

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api, del } from '../api'
 import { useApp } from '../AppContext'
@@ -34,17 +34,24 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
   const [jobs, setJobs] = useState<StudioJob[]>([])
   const [deleteJob, setDeleteJob] = useState<StudioJob | null>(null)
   const [deletingJob, setDeletingJob] = useState(false)
-  const completedRef = useRef<Set<number>>(new Set())
+  const completedRef = useRef<Set<number> | null>(null)
 
-  const loadJobs = useCallback(async () => {
+  const loadJobs = useCallback(async (signal?: AbortSignal) => {
     try {
-      const next = await api<StudioJob[]>('/studio/jobs')
+      const next = await api<StudioJob[]>('/studio/jobs', signal ? { signal } : undefined)
+      if (signal?.aborted) return
       setJobs(next)
+      if (completedRef.current === null) {
+        completedRef.current = new Set(
+          next.filter((job) => ['succeeded', 'failed', 'cancelled'].includes(job.status)).map((job) => job.id),
+        )
+        return
+      }
       const newlyCompleted = next.some(
-        (job) => ['succeeded', 'failed', 'cancelled'].includes(job.status) && !completedRef.current.has(job.id),
+        (job) => ['succeeded', 'failed', 'cancelled'].includes(job.status) && !completedRef.current!.has(job.id),
       )
       next.forEach((job) => {
-        if (['succeeded', 'failed', 'cancelled'].includes(job.status)) completedRef.current.add(job.id)
+        if (['succeeded', 'failed', 'cancelled'].includes(job.status)) completedRef.current!.add(job.id)
       })
       if (newlyCompleted) void refreshUser()
     } catch {
@@ -52,11 +59,54 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
     }
   }, [refreshUser])
 
+  const activeJobs = useMemo(
+    () => jobs.filter((job) => ['running', 'queued', 'waiting_for_user'].includes(job.status)).length,
+    [jobs],
+  )
+
   useEffect(() => {
-    void loadJobs()
-    const timer = window.setInterval(() => void loadJobs(), 10_000)
-    return () => window.clearInterval(timer)
+    const controller = new AbortController()
+    void loadJobs(controller.signal)
+    return () => controller.abort()
   }, [loadJobs])
+
+  useEffect(() => {
+    if (!drawerOpen && activeJobs === 0) return
+    let timer: number | null = null
+    let controller: AbortController | null = null
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (document.visibilityState === 'visible') {
+          controller?.abort()
+          controller = new AbortController()
+          void loadJobs(controller.signal).finally(() => {
+            if (timer !== null) schedule()
+          })
+        } else {
+          schedule()
+        }
+      }, 10_000)
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        controller?.abort()
+        controller = new AbortController()
+        void loadJobs(controller.signal)
+      }
+    }
+    schedule()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = null
+      controller?.abort()
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [activeJobs, drawerOpen, loadJobs])
+
+  useEffect(() => {
+    if (drawerOpen) void loadJobs()
+  }, [drawerOpen, loadJobs])
 
   useEffect(() => {
     if (location.state?.openTaskDrawer === true) setDrawerOpen(true)
@@ -71,7 +121,8 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [drawerOpen, deleteJob])
 
-  const openTasks = () => setDrawerOpen(true)
+  const openTasks = useCallback(() => setDrawerOpen(true), [])
+  const outletContext = useMemo(() => ({ openTasks }), [openTasks])
   const submitSearch = () => {
     if (!search.trim()) return
     if (/^https?:\/\//i.test(search.trim())) {
@@ -81,8 +132,6 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
     }
   }
 
-  const activeJobs = jobs.filter((job) => ['running', 'queued', 'waiting_for_user'].includes(job.status)).length
-
   const removeJob = async () => {
     if (!deleteJob || deletingJob) return
     const target = deleteJob
@@ -90,7 +139,7 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
     try {
       await del<{ deleted: boolean }>(`/studio/jobs/${target.id}`)
       setJobs((current) => current.filter((job) => job.id !== target.id))
-      completedRef.current.delete(target.id)
+      completedRef.current?.delete(target.id)
       setDeleteJob(null)
       toast(`任务 #${target.id} 已删除，产物仍保留在个人资产库`, 'success')
     } catch (error) {
@@ -168,7 +217,7 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
       <WorkspaceNav mobile />
 
       <main className="main-wrap">
-        <div className="container">{children ?? <Outlet context={{ openTasks }} />}</div>
+        <div className="container">{children ?? <Outlet context={outletContext} />}</div>
       </main>
 
       {drawerOpen ? (

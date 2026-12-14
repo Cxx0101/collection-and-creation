@@ -400,22 +400,24 @@ export default function InspirationsPage() {
     setReviewError('')
   }
 
-  const persistCategories = async (next: string[]) => {
-    if (categoryBusy) return
+  const persistCategories = async (next: string[]): Promise<boolean> => {
+    if (categoryBusy) return false
     setCategoryBusy(true)
     setCategoryError('')
     try {
       await put('/admin/settings', { settings: { 'inspiration.categories': JSON.stringify(next) } })
       setCategories(next)
       toast('灵感分类已更新', 'success')
+      return true
     } catch (err) {
       setCategoryError(err instanceof Error ? err.message : '分类保存失败')
+      return false
     } finally {
       setCategoryBusy(false)
     }
   }
 
-  const addCategory = () => {
+  const addCategory = async () => {
     const name = categoryDraft.trim()
     if (!name) {
       setCategoryError('请输入分类名称')
@@ -429,8 +431,9 @@ export default function InspirationsPage() {
       setCategoryError('该分类已存在')
       return
     }
-    setCategoryDraft('')
-    void persistCategories([...categories, name])
+    if (await persistCategories([...categories, name])) {
+      setCategoryDraft('')
+    }
   }
 
   const submitReview = async () => {

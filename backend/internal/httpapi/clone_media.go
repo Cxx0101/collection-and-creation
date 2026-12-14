@@ -267,8 +267,118 @@ func (s *Server) downloadCloneResource(
 	return data, mimeType, nil
 }
 
+func (s *Server) downloadCloneResourceToFile(ctx context.Context, rawURL, referer, destination string, limit int64) (string, error) {
+	if err := egress.ValidateURL(rawURL); err != nil {
+		return "", err
+	}
+	if limit <= 0 {
+		limit = cloneReferenceMax
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+	req.Header.Set("Accept", "*/*")
+	if strings.TrimSpace(referer) != "" {
+		req.Header.Set("Referer", referer)
+	}
+	client := egress.MediaClient(3 * time.Minute)
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("素材读取失败（HTTP %d）", resp.StatusCode)
+	}
+	file, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	var head [512]byte
+	headLen, readErr := io.ReadFull(resp.Body, head[:])
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		_ = file.Close()
+		_ = os.Remove(destination)
+		return "", readErr
+	}
+	written := int64(0)
+	if headLen > 0 {
+		n, writeErr := file.Write(head[:headLen])
+		if writeErr != nil {
+			_ = file.Close()
+			_ = os.Remove(destination)
+			return "", writeErr
+		}
+		written += int64(n)
+	}
+	remaining := limit - written + 1
+	if remaining > 0 && readErr == nil {
+		n, copyErr := io.Copy(file, io.LimitReader(resp.Body, remaining))
+		if copyErr != nil {
+			_ = file.Close()
+			_ = os.Remove(destination)
+			return "", copyErr
+		}
+		written += n
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(destination)
+		return "", err
+	}
+	if written > limit {
+		_ = os.Remove(destination)
+		return "", errors.New("素材超过大小限制")
+	}
+	mimeType := strings.Split(resp.Header.Get("Content-Type"), ";")[0]
+	if mimeType == "" && headLen > 0 {
+		mimeType = http.DetectContentType(head[:headLen])
+	}
+	return mimeType, nil
+}
+
+func (s *Server) storeCloneSourceVideoFile(ctx context.Context, jobID, ownerID uint, filePath, mimeType, ext string) (string, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	if info.Size() == 0 {
+		return "", errors.New("原视频文件为空")
+	}
+	if ext == "" {
+		ext = ".mp4"
+	}
+	if mimeType == "" {
+		mimeType = "video/mp4"
+	}
+	key := newObjectKey(fmt.Sprintf("clone-sources/%d/%d", ownerID, jobID), ext)
+	if err := s.putObject(ctx, key, file, info.Size(), mimeType); err != nil {
+		return "", err
+	}
+	return key, nil
+}
+
+var ffmpegSem = make(chan struct{}, 4)
+
+func acquireFFmpeg(ctx context.Context) (func(), error) {
+	select {
+	case ffmpegSem <- struct{}{}:
+		return func() { <-ffmpegSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func probeCloneVideo(ctx context.Context, path string) (cloneVideoProbe, error) {
-	cmd := exec.CommandContext(ctx, ffprobeBinary(),
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, ffprobeBinary(),
 		"-v", "error", "-print_format", "json", "-show_format", "-show_streams", path,
 	)
 	output, err := cmd.Output()
@@ -311,7 +421,14 @@ func trimCloneVideo(ctx context.Context, source, destination string, seconds flo
 	if seconds <= 0 {
 		seconds = cloneMaxSeconds
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBinary(),
+	release, err := acquireFFmpeg(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	trimCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(trimCtx, ffmpegBinary(),
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-i", source, "-t", fmt.Sprintf("%.3f", seconds), "-c", "copy", destination,
 	)
@@ -389,7 +506,14 @@ func extractCloneFrame(ctx context.Context, videoPath string, timestamp float64,
 	if timestamp < 0 {
 		timestamp = 0
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBinary(),
+	release, err := acquireFFmpeg(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	frameCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(frameCtx, ffmpegBinary(),
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-ss", fmt.Sprintf("%.3f", timestamp), "-i", videoPath,
 		"-frames:v", "1", "-vf", "scale='min(640,iw)':-2", "-q:v", "4", destination,
@@ -420,7 +544,14 @@ func concatCloneVideos(ctx context.Context, clips []string, destination string) 
 	if err := os.WriteFile(manifest, []byte(builder.String()), 0o644); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBinary(),
+	release, err := acquireFFmpeg(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	copyCtx, copyCancel := context.WithTimeout(ctx, 90*time.Second)
+	defer copyCancel()
+	cmd := exec.CommandContext(copyCtx, ffmpegBinary(),
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-f", "concat", "-safe", "0", "-i", manifest, "-c", "copy", destination,
 	)
@@ -443,7 +574,9 @@ func concatCloneVideos(ctx context.Context, clips []string, destination string) 
 		"scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30",
 		width, height, width, height,
 	)
-	cmd = exec.CommandContext(ctx, ffmpegBinary(),
+	encodeCtx, encodeCancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer encodeCancel()
+	cmd = exec.CommandContext(encodeCtx, ffmpegBinary(),
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-f", "concat", "-safe", "0", "-i", manifest,
 		"-vf", filter, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
@@ -461,7 +594,14 @@ func muxCloneSourceAudio(ctx context.Context, videoPath, sourceVideoPath, destin
 	if err != nil || !probe.HasAudio {
 		return false, nil
 	}
-	cmd := exec.CommandContext(ctx, ffmpegBinary(),
+	release, err := acquireFFmpeg(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	muxCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(muxCtx, ffmpegBinary(),
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-i", videoPath, "-i", sourceVideoPath,
 		"-map", "0:v:0", "-map", "1:a:0",
@@ -520,7 +660,7 @@ func (s *Server) storeCloneFrame(
 
 func (s *Server) storeCloneSourceImage(
 	ctx context.Context, jobID, ownerID uint, index int, data []byte, mimeType string,
-) (string, error) {
+) (string, []byte, string, error) {
 	extension := ".jpg"
 	switch {
 	case strings.Contains(mimeType, "png"):
@@ -535,9 +675,9 @@ func (s *Server) storeCloneSourceImage(
 	prefix := fmt.Sprintf("clone-sources/%d/%d/source-%02d", ownerID, jobID, index)
 	key := newObjectKey(prefix, extension)
 	if err := s.putObject(ctx, key, bytes.NewReader(data), int64(len(data)), mimeType); err != nil {
-		return "", err
+		return "", nil, "", err
 	}
-	return key, nil
+	return key, data, mimeType, nil
 }
 
 func (s *Server) cloneProductReferences(

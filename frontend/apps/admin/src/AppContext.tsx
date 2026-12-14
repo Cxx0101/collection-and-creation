@@ -4,6 +4,11 @@ import type { AdminUser } from './types'
 
 type Toast = { id: number; message: string; type: 'default' | 'success' | 'error' }
 
+type ToastContextValue = {
+  toasts: Toast[]
+  dismiss: (id: number) => void
+}
+
 export type Branding = {
   name: string
   logoUrl: string
@@ -21,11 +26,10 @@ type ContextValue = {
   refreshUser: () => Promise<AdminUser | null>
   setBranding: (branding: Branding) => void
   toast: (message: string, type?: Toast['type']) => void
-  toasts: Toast[]
-  dismiss: (id: number) => void
 }
 
 const Context = createContext<ContextValue | null>(null)
+const ToastContext = createContext<ToastContextValue | null>(null)
 
 export function AdminProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AdminUser | null>(null)
@@ -90,19 +94,34 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     setUser(null)
   }, [])
 
+  const dismiss = useCallback((id: number) => {
+    setToasts((current) => current.filter((row) => row.id !== id))
+  }, [])
+
+  const toastValue = useMemo(() => ({ toasts, dismiss }), [dismiss, toasts])
+
   const value = useMemo(
     () => ({
-      user, branding, booting, login, logout, refreshUser, setBranding, toast, toasts,
-      dismiss: (id: number) => setToasts((current) => current.filter((row) => row.id !== id)),
+      user, branding, booting, login, logout, refreshUser, setBranding, toast,
     }),
-    [branding, booting, login, logout, refreshUser, toast, toasts, user],
+    [branding, booting, login, logout, refreshUser, toast, user],
   )
 
-  return <Context.Provider value={value}>{children}</Context.Provider>
+  return (
+    <Context.Provider value={value}>
+      <ToastContext.Provider value={toastValue}>{children}</ToastContext.Provider>
+    </Context.Provider>
+  )
 }
 
 export function useAdmin() {
   const value = useContext(Context)
   if (!value) throw new Error('useAdmin must be used inside AdminProvider')
+  return value
+}
+
+export function useAdminToasts() {
+  const value = useContext(ToastContext)
+  if (!value) throw new Error('useAdminToasts must be used inside AdminProvider')
   return value
 }

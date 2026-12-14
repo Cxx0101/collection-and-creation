@@ -1,24 +1,102 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"gorm.io/gorm"
 	"sparkstudio/backend/internal/auth"
 	"sparkstudio/backend/internal/models"
+	"sparkstudio/backend/internal/storage"
 )
 
 type Server struct {
-	DB        *gorm.DB
-	UploadDir string
-	PublicURL string
-	workers   sync.WaitGroup
+	DB                *gorm.DB
+	UploadDir         string
+	PublicURL         string
+	workers           sync.WaitGroup
+	activeMu          sync.Mutex
+	studioCancels     map[uint]context.CancelFunc
+	collectionCancels map[uint]context.CancelFunc
+	settingsMu        sync.RWMutex
+	settingsCache     map[string]string
+	settingsExpires   time.Time
+	storageMu         sync.RWMutex
+	storageCfg        *models.StorageConfig
+	storageCfgLoaded  bool
+	storageEngines    map[string]storage.Engine
+	storageExpires    time.Time
+}
+
+func (s *Server) invalidateSettingsCache() {
+	s.settingsMu.Lock()
+	s.settingsCache = nil
+	s.settingsExpires = time.Time{}
+	s.settingsMu.Unlock()
+}
+
+func (s *Server) invalidateStorageCache() {
+	s.storageMu.Lock()
+	s.storageCfg = nil
+	s.storageCfgLoaded = false
+	s.storageEngines = nil
+	s.storageExpires = time.Time{}
+	s.storageMu.Unlock()
+}
+
+func (s *Server) registerStudioCancel(jobID uint, cancel context.CancelFunc) {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	if s.studioCancels == nil {
+		s.studioCancels = make(map[uint]context.CancelFunc)
+	}
+	s.studioCancels[jobID] = cancel
+}
+
+func (s *Server) unregisterStudioCancel(jobID uint) {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	delete(s.studioCancels, jobID)
+}
+
+func (s *Server) cancelRunningStudioJob(jobID uint) {
+	s.activeMu.Lock()
+	cancel := s.studioCancels[jobID]
+	s.activeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *Server) registerCollectionCancel(batchID uint, cancel context.CancelFunc) {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	if s.collectionCancels == nil {
+		s.collectionCancels = make(map[uint]context.CancelFunc)
+	}
+	s.collectionCancels[batchID] = cancel
+}
+
+func (s *Server) unregisterCollectionCancel(batchID uint) {
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	delete(s.collectionCancels, batchID)
+}
+
+func (s *Server) cancelRunningCollectionBatch(batchID uint) {
+	s.activeMu.Lock()
+	cancel := s.collectionCancels[batchID]
+	s.activeMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func OK(c *gin.Context, data interface{}) {

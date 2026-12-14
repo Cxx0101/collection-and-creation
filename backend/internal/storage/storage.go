@@ -121,20 +121,7 @@ func (e *localEngine) SignedURL(_ context.Context, key string, _ time.Duration) 
 }
 
 func (e *localEngine) Test(ctx context.Context) error {
-	key := ".health/" + uuid.NewString() + ".txt"
-	if err := e.Put(ctx, key, strings.NewReader("ok"), 2, "text/plain"); err != nil {
-		return err
-	}
-	reader, err := e.Open(ctx, key)
-	if err != nil {
-		return err
-	}
-	defer reader.Close()
-	data, err := io.ReadAll(io.LimitReader(reader, 16))
-	if err != nil || string(data) != "ok" {
-		return errors.New("本地存储写入后读取校验失败")
-	}
-	return e.Delete(ctx, key)
+	return testRoundTrip(ctx, e, "local")
 }
 
 func (e *localEngine) path(key string) (string, error) {
@@ -239,7 +226,13 @@ func newTOS(cfg Config) (Engine, error) {
 	if strings.TrimSpace(cfg.Region) != "" {
 		options = append(options, tos.WithRegion(cfg.Region))
 	}
-	client, err := tos.NewClientV2(endpoint, append(options, tos.WithHTTPTransport(egress.RoundTripper()))...)
+	client, err := tos.NewClientV2(
+		endpoint,
+		append(options,
+			tos.WithHTTPTransport(egress.RoundTripper()),
+			tos.WithSocketTimeout(30*time.Second, 2*time.Minute),
+		)...,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("初始化 TOS 客户端失败：%w", err)
 	}
@@ -380,6 +373,12 @@ func testRoundTrip(ctx context.Context, engine Engine, provider string) error {
 	if err := engine.Put(ctx, key, bytes.NewReader(payload), int64(len(payload)), "text/plain"); err != nil {
 		return err
 	}
+	cleaned := false
+	defer func() {
+		if !cleaned {
+			_ = engine.Delete(context.Background(), key)
+		}
+	}()
 	reader, err := engine.Open(ctx, key)
 	if err != nil {
 		return err
@@ -389,5 +388,6 @@ func testRoundTrip(ctx context.Context, engine Engine, provider string) error {
 	if readErr != nil || !bytes.Equal(data, payload) {
 		return fmt.Errorf("%s 上传后读取校验失败", strings.ToUpper(provider))
 	}
+	cleaned = true
 	return engine.Delete(ctx, key)
 }

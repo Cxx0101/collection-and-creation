@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -88,12 +89,12 @@ func (s *Server) runUnderstanding(
 	}, system, prompt, nil)
 	if err != nil {
 		s.refundUnderstanding(userID, credits, bizType, bizID, note)
-		return "", credits, "platform", err
+		return "", 0, "platform", err
 	}
 	if validate != nil {
 		if err := validate(text); err != nil {
 			s.refundUnderstanding(userID, credits, bizType, bizID, note)
-			return "", credits, "platform", err
+			return "", 0, "platform", err
 		}
 	}
 	if credits > 0 {
@@ -101,7 +102,8 @@ func (s *Server) runUnderstanding(
 			return s.settleCredits(tx, userID, credits, credits, bizType, bizID, note, `{"source":"platform_understanding"}`)
 		})
 		if err != nil {
-			return "", credits, "platform", err
+			log.Printf("settle understanding credits failed (user=%d biz=%s/%s credits=%d): %v", userID, bizType, bizID, credits, err)
+			return "", 0, "platform", err
 		}
 	}
 	return text, credits, "platform", nil
@@ -111,9 +113,17 @@ func (s *Server) refundUnderstanding(userID uint, credits int64, bizType, bizID,
 	if credits <= 0 {
 		return
 	}
-	_ = s.DB.Transaction(func(tx *gorm.DB) error {
-		return s.refundReserved(tx, userID, credits, bizType, bizID, note+"失败，全额退回")
-	})
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		lastErr = s.DB.Transaction(func(tx *gorm.DB) error {
+			return s.refundReserved(tx, userID, credits, bizType, bizID, note+"失败，全额退回")
+		})
+		if lastErr == nil {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	log.Printf("refund understanding credits failed (user=%d biz=%s/%s credits=%d): %v", userID, bizType, bizID, credits, lastErr)
 }
 
 func jsonObjectText(value string) string {

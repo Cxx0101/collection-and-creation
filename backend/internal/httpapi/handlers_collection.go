@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -161,9 +162,11 @@ func (s *Server) ListBatchItems(c *gin.Context) {
 
 func (s *Server) DeleteBatch(c *gin.Context) {
 	u := CurrentUser(c)
+	batchID := IDParam(c, "id")
+	var coverKeys []string
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
 		var current models.CollectionBatch
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&current).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND owner_user_id = ?", batchID, u.ID).First(&current).Error; err != nil {
 			return err
 		}
 		if !current.CreditsSettled && current.CreditsCharged > 0 {
@@ -171,6 +174,9 @@ func (s *Server) DeleteBatch(c *gin.Context) {
 				return err
 			}
 		}
+		_ = tx.Model(&models.CollectionItem{}).
+			Where("batch_id = ? AND owner_user_id = ? AND cover_object_key <> ''", current.ID, u.ID).
+			Pluck("cover_object_key", &coverKeys).Error
 		if err := tx.Where("batch_id = ? AND owner_user_id = ?", current.ID, u.ID).Delete(&models.CollectionItem{}).Error; err != nil {
 			return err
 		}
@@ -183,6 +189,16 @@ func (s *Server) DeleteBatch(c *gin.Context) {
 		}
 		FailWithError(c, 500, "删除采集批次失败", err)
 		return
+	}
+	s.cancelRunningCollectionBatch(batchID)
+	if len(coverKeys) > 0 {
+		go func(keys []string) {
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			for _, key := range keys {
+				_ = s.deleteObject(cleanCtx, key)
+			}
+		}(coverKeys)
 	}
 	OK(c, gin.H{"deleted": true})
 }
@@ -203,8 +219,19 @@ func (s *Server) ListAllItems(c *gin.Context) {
 	if c.Query("sort") == "newest" {
 		sort = "id desc"
 	}
+	limit := 500
+	if rawLimit, err := strconv.Atoi(strings.TrimSpace(c.Query("limit"))); err == nil && rawLimit > 0 {
+		if rawLimit > 500 {
+			rawLimit = 500
+		}
+		limit = rawLimit
+	}
+	offset := 0
+	if rawOffset, err := strconv.Atoi(strings.TrimSpace(c.Query("offset"))); err == nil && rawOffset > 0 {
+		offset = rawOffset
+	}
 	var list []models.CollectionItem
-	if err := q.Order(sort).Limit(500).Find(&list).Error; err != nil {
+	if err := q.Order(sort).Offset(offset).Limit(limit).Find(&list).Error; err != nil {
 		FailWithError(c, http.StatusInternalServerError, "读取采集作品失败", err)
 		return
 	}
@@ -213,11 +240,13 @@ func (s *Server) ListAllItems(c *gin.Context) {
 
 func (s *Server) DeleteItem(c *gin.Context) {
 	u := CurrentUser(c)
+	var coverKey string
 	err := s.DB.Transaction(func(tx *gorm.DB) error {
 		var item models.CollectionItem
-		if err := tx.Select("id", "batch_id").Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&item).Error; err != nil {
+		if err := tx.Select("id", "batch_id", "cover_object_key").Where("id = ? AND owner_user_id = ?", IDParam(c, "id"), u.ID).First(&item).Error; err != nil {
 			return err
 		}
+		coverKey = item.CoverObjectKey
 		if err := tx.Model(&models.CollectionBatch{}).
 			Where("id = ? AND owner_user_id = ? AND item_count > 0", item.BatchID, u.ID).
 			UpdateColumn("item_count", gorm.Expr("item_count - 1")).Error; err != nil {
@@ -236,6 +265,13 @@ func (s *Server) DeleteItem(c *gin.Context) {
 	if err != nil {
 		FailWithError(c, http.StatusInternalServerError, "删除采集内容失败", err)
 		return
+	}
+	if coverKey != "" {
+		go func(key string) {
+			cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_ = s.deleteObject(cleanCtx, key)
+		}(coverKey)
 	}
 	OK(c, gin.H{"deleted": true})
 }

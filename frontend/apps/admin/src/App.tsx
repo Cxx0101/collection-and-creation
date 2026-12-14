@@ -1,18 +1,19 @@
-import { type ReactNode } from 'react'
+import { lazy, Suspense, type ReactNode } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AdminProvider, useAdmin } from './AppContext'
 import { ToastHost } from './components'
 import AdminLayout from './layout/AdminLayout'
-import BrandingPage from './pages/BrandingPage'
-import CollectionPage from './pages/CollectionPage'
-import CreditsAdminPage from './pages/CreditsAdminPage'
-import JobsPage from './pages/JobsPage'
-import InspirationsPage from './pages/InspirationsPage'
 import LoginPage from './pages/LoginPage'
-import OverviewPage from './pages/OverviewPage'
-import ProvidersPage from './pages/ProvidersPage'
-import StoragePage from './pages/StoragePage'
-import UsersPage from './pages/UsersPage'
+
+const BrandingPage = lazy(() => import('./pages/BrandingPage'))
+const CollectionPage = lazy(() => import('./pages/CollectionPage'))
+const CreditsAdminPage = lazy(() => import('./pages/CreditsAdminPage'))
+const JobsPage = lazy(() => import('./pages/JobsPage'))
+const InspirationsPage = lazy(() => import('./pages/InspirationsPage'))
+const OverviewPage = lazy(() => import('./pages/OverviewPage'))
+const ProvidersPage = lazy(() => import('./pages/ProvidersPage'))
+const StoragePage = lazy(() => import('./pages/StoragePage'))
+const UsersPage = lazy(() => import('./pages/UsersPage'))
 
 function AdminGuard({ children }: { children: ReactNode }) {
   const { user, booting } = useAdmin()
@@ -43,35 +44,37 @@ function NotFound() {
 export default function App() {
   return (
     <AdminProvider>
-      <Routes>
-        <Route
-          path="/login"
-          element={
-            <GuestOnly>
-              <LoginPage />
-            </GuestOnly>
-          }
-        />
-        <Route
-          element={
-            <AdminGuard>
-              <AdminLayout />
-            </AdminGuard>
-          }
-        >
-          <Route index element={<Navigate to="/overview" replace />} />
-          <Route path="overview" element={<OverviewPage />} />
-          <Route path="branding" element={<BrandingPage />} />
-          <Route path="users" element={<UsersPage />} />
-          <Route path="credits" element={<CreditsAdminPage />} />
-          <Route path="providers" element={<ProvidersPage />} />
-          <Route path="collection" element={<CollectionPage />} />
-          <Route path="inspirations" element={<InspirationsPage />} />
-          <Route path="storage" element={<StoragePage />} />
-          <Route path="jobs" element={<JobsPage />} />
-          <Route path="*" element={<NotFound />} />
-        </Route>
-      </Routes>
+      <Suspense fallback={<div className="admin-loading">正在加载管理页面…</div>}>
+        <Routes>
+          <Route
+            path="/login"
+            element={
+              <GuestOnly>
+                <LoginPage />
+              </GuestOnly>
+            }
+          />
+          <Route
+            element={
+              <AdminGuard>
+                <AdminLayout />
+              </AdminGuard>
+            }
+          >
+            <Route index element={<Navigate to="/overview" replace />} />
+            <Route path="overview" element={<OverviewPage />} />
+            <Route path="branding" element={<BrandingPage />} />
+            <Route path="users" element={<UsersPage />} />
+            <Route path="credits" element={<CreditsAdminPage />} />
+            <Route path="providers" element={<ProvidersPage />} />
+            <Route path="collection" element={<CollectionPage />} />
+            <Route path="inspirations" element={<InspirationsPage />} />
+            <Route path="storage" element={<StoragePage />} />
+            <Route path="jobs" element={<JobsPage />} />
+            <Route path="*" element={<NotFound />} />
+          </Route>
+        </Routes>
+      </Suspense>
       <ToastHost />
     </AdminProvider>
   )

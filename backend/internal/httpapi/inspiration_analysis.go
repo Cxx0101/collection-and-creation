@@ -187,20 +187,44 @@ func (s *Server) inspirationAnalysisReferences(
 			if len(shotRanges) == 0 {
 				shotRanges = []cloneClipRange{{Start: 0, End: probe.Duration}}
 			}
+			type shotFrames struct {
+				first []byte
+				last  []byte
+				err   error
+			}
+			results := make([]shotFrames, len(shotRanges))
+			frameCtx, cancelFrames := context.WithCancel(ctx)
+			defer cancelFrames()
+			var wg sync.WaitGroup
 			for shot, clip := range shotRanges {
-				first, err := extractInspirationFrame(ctx, sourcePath, clip.Start)
-				if err != nil {
-					return nil, nil, fmt.Errorf("抽取镜头 %d 起始画面失败：%w", shot+1, err)
-				}
-				last, err := extractInspirationFrame(ctx, sourcePath, clip.Start+(clip.End-clip.Start)*0.75)
-				if errors.Is(err, errEmptyInspirationFrame) {
-					last = first
-				} else if err != nil {
-					return nil, nil, fmt.Errorf("抽取镜头 %d 后段画面失败：%w", shot+1, err)
+				wg.Add(1)
+				go func(shot int, clip cloneClipRange) {
+					defer wg.Done()
+					first, err := extractInspirationFrame(frameCtx, sourcePath, clip.Start)
+					if err != nil {
+						results[shot].err = fmt.Errorf("抽取镜头 %d 起始画面失败：%w", shot+1, err)
+						cancelFrames()
+						return
+					}
+					last, err := extractInspirationFrame(frameCtx, sourcePath, clip.Start+(clip.End-clip.Start)*0.75)
+					if errors.Is(err, errEmptyInspirationFrame) {
+						last = first
+					} else if err != nil {
+						results[shot].err = fmt.Errorf("抽取镜头 %d 后段画面失败：%w", shot+1, err)
+						cancelFrames()
+						return
+					}
+					results[shot] = shotFrames{first: first, last: last}
+				}(shot, clip)
+			}
+			wg.Wait()
+			for _, res := range results {
+				if res.err != nil {
+					return nil, nil, res.err
 				}
 				references = append(references,
-					ai.Reference{Kind: "image", MIME: "image/jpeg", Data: first},
-					ai.Reference{Kind: "image", MIME: "image/jpeg", Data: last},
+					ai.Reference{Kind: "image", MIME: "image/jpeg", Data: res.first},
+					ai.Reference{Kind: "image", MIME: "image/jpeg", Data: res.last},
 				)
 			}
 			continue
@@ -228,7 +252,14 @@ func mergeInspirationShots(ranges []cloneClipRange) []cloneClipRange {
 }
 
 func extractInspirationFrame(ctx context.Context, sourcePath string, timestamp float64) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, ffmpegBinary(), "-hide_banner", "-loglevel", "error",
+	release, err := acquireFFmpeg(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	frameCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(frameCtx, ffmpegBinary(), "-hide_banner", "-loglevel", "error",
 		"-protocol_whitelist", "file,pipe", "-ss", strconv.FormatFloat(timestamp, 'f', 6, 64), "-i", sourcePath,
 		"-map", "0:v:0", "-vf", "scale=w='min(1024,iw)':h='min(1024,ih)':force_original_aspect_ratio=decrease",
 		"-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-f", "image2pipe", "pipe:1")

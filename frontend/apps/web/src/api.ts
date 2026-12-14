@@ -44,6 +44,10 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     payload = null
   }
   if (!res.ok || !payload || payload.code !== 0) {
+    if (res.status === 401 && token && !path.startsWith('/auth/') && getToken() === token) {
+      setToken(null)
+      window.dispatchEvent(new CustomEvent('sparkstudio:unauthorized'))
+    }
     throw new ApiError(payload?.message || responseErrorMessage(raw, res.status), res.status)
   }
   return payload.data as T

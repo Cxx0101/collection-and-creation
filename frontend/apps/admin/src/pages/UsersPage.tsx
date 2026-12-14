@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { api, del, patch, post, put } from '../api'
 import { useAdmin } from '../AppContext'
 import { Confirm, Empty, Modal } from '../components'
@@ -19,7 +19,12 @@ const EMPTY_USER = {
 export default function UsersPage() {
   const { toast } = useAdmin()
   const [users, setUsers] = useState<AdminUser[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(20)
+  const [loading, setLoading] = useState(false)
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
   const [policy, setPolicy] = useState({
     enabled: true,
     smsRequired: false,
@@ -39,15 +44,25 @@ export default function UsersPage() {
   const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const loadUsers = useCallback(async () => {
+  const loadUsers = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true)
     try {
-      const query = new URLSearchParams({ page: '1', pageSize: '100' })
-      const data = await api<{ list: AdminUser[]; total: number }>(`/admin/users?${query.toString()}`)
+      const query = new URLSearchParams({ page: String(page), pageSize: String(pageSize) })
+      const keyword = debouncedSearch.trim()
+      if (keyword) query.set('q', keyword)
+      const data = await api<{ list: AdminUser[]; total: number; page: number; pageSize: number }>(
+        `/admin/users?${query.toString()}`,
+        signal ? { signal } : undefined,
+      )
       setUsers(data.list)
+      setTotal(data.total)
     } catch (error) {
+      if (signal?.aborted) return
       toast(error instanceof Error ? error.message : '用户列表加载失败', 'error')
+    } finally {
+      if (!signal?.aborted) setLoading(false)
     }
-  }, [toast])
+  }, [debouncedSearch, page, pageSize, toast])
 
   const loadSettings = useCallback(async () => {
     try {
@@ -68,18 +83,24 @@ export default function UsersPage() {
   }, [toast])
 
   useEffect(() => {
-    void loadUsers()
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(search)
+      setPage(1)
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [search])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void loadUsers(controller.signal)
+    return () => controller.abort()
   }, [loadUsers])
 
   useEffect(() => {
     void loadSettings()
   }, [loadSettings])
 
-  const visibleUsers = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    if (!q) return users
-    return users.filter((user) => user.phone.includes(q) || user.nickname.toLowerCase().includes(q))
-  }, [search, users])
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
   const savePolicy = async () => {
     setBusy(true)
@@ -122,8 +143,9 @@ export default function UsersPage() {
         setUsers((current) => current.map((user) => (user.id === row.id ? row : user)))
         toast('用户资料已更新', 'success')
       } else {
-        const row = await post<AdminUser>('/admin/users', userForm)
-        setUsers((current) => [row, ...current])
+        await post<AdminUser>('/admin/users', userForm)
+        if (page === 1) await loadUsers()
+        else setPage(1)
         toast('管理员已创建新用户', 'success')
       }
       setUserOpen(false)
@@ -186,14 +208,21 @@ export default function UsersPage() {
   }
 
   const removeUser = async () => {
-    if (!deleteTarget) return
+    if (!deleteTarget || busy) return
+    setBusy(true)
     try {
       await del(`/admin/users/${deleteTarget.id}`)
-      setUsers((current) => current.filter((user) => user.id !== deleteTarget.id))
       setDeleteTarget(null)
+      if (users.length <= 1 && page > 1) {
+        setPage((current) => current - 1)
+      } else {
+        await loadUsers()
+      }
       toast('用户已删除，历史财务记录保留')
     } catch (error) {
       toast(error instanceof Error ? error.message : '删除用户失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -302,74 +331,113 @@ export default function UsersPage() {
           </span>
         </div>
 
-        {visibleUsers.length ? (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>手机号</th>
-                  <th>昵称</th>
-                  <th>角色</th>
-                  <th>可用积分</th>
-                  <th>会话版本</th>
-                  <th>状态</th>
-                  <th>操作 (CRUD)</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleUsers.map((user) => (
-                  <tr key={user.id}>
-                    <td className="tabular"><strong>{user.phone}</strong></td>
-                    <td>{user.nickname}</td>
-                    <td><span className={`badge ${user.role === 'admin' ? 'badge-dark' : ''}`}>{user.role}</span></td>
-                    <td className="tabular"><strong>{user.credits.toLocaleString()}</strong></td>
-                    <td className="tabular"><code>v{user.tokenVersion || 1}</code></td>
-                    <td>
-                      <span className={`badge ${user.status === 'active' ? 'badge-success' : 'badge-danger'}`}>
-                        {user.status === 'active' ? '正常' : '已禁用'}
-                      </span>
-                    </td>
-                    <td>
-                      <div className="user-row-actions">
-                        <button type="button" className="btn btn-outline btn-sm" onClick={() => openUser(user)}>编辑</button>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => {
-                            setCreditTarget(user)
-                            setCreditForm({ delta: 0, note: '' })
-                          }}
-                        >
-                          调账
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-outline btn-sm"
-                          onClick={() => {
-                            setResetTarget(user)
-                            setResetPassword('')
-                            setTempPassword('')
-                          }}
-                        >
-                          重置密码
-                        </button>
-                        <button type="button" className="btn btn-outline btn-sm" onClick={() => void toggleUserStatus(user)} disabled={busy}>
-                          {user.status === 'active' ? '禁用' : '启用'}
-                        </button>
-                        {user.role !== 'admin' ? (
-                          <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setDeleteTarget(user)}>
-                            删除
-                          </button>
-                        ) : null}
-                      </div>
-                    </td>
+        {users.length ? (
+          <>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>手机号</th>
+                    <th>昵称</th>
+                    <th>角色</th>
+                    <th>可用积分</th>
+                    <th>会话版本</th>
+                    <th>状态</th>
+                    <th>操作 (CRUD)</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {users.map((user) => (
+                    <tr key={user.id}>
+                      <td className="tabular"><strong>{user.phone}</strong></td>
+                      <td>{user.nickname}</td>
+                      <td><span className={`badge ${user.role === 'admin' ? 'badge-dark' : ''}`}>{user.role}</span></td>
+                      <td className="tabular"><strong>{user.credits.toLocaleString()}</strong></td>
+                      <td className="tabular"><code>v{user.tokenVersion || 1}</code></td>
+                      <td>
+                        <span className={`badge ${user.status === 'active' ? 'badge-success' : 'badge-danger'}`}>
+                          {user.status === 'active' ? '正常' : '已禁用'}
+                        </span>
+                      </td>
+                      <td>
+                        <div className="user-row-actions">
+                          <button type="button" className="btn btn-outline btn-sm" onClick={() => openUser(user)}>编辑</button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => {
+                              setCreditTarget(user)
+                              setCreditForm({ delta: 0, note: '' })
+                            }}
+                          >
+                            调账
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => {
+                              setResetTarget(user)
+                              setResetPassword('')
+                              setTempPassword('')
+                            }}
+                          >
+                            重置密码
+                          </button>
+                          <button type="button" className="btn btn-outline btn-sm" onClick={() => void toggleUserStatus(user)} disabled={busy}>
+                            {user.status === 'active' ? '禁用' : '启用'}
+                          </button>
+                          {user.role !== 'admin' ? (
+                            <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setDeleteTarget(user)}>
+                              删除
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <span className="help-text tabular">
+                共 {total.toLocaleString()} 位用户 · 第 {page} / {totalPages} 页{loading ? '（加载中…）' : ''}
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Select
+                  className="select"
+                  style={{ width: 112, height: 32 }}
+                  value={String(pageSize)}
+                  onChange={(event) => {
+                    setPageSize(Number(event.target.value))
+                    setPage(1)
+                  }}
+                  aria-label="每页显示条数"
+                >
+                  <option value="20">20 条/页</option>
+                  <option value="50">50 条/页</option>
+                  <option value="100">100 条/页</option>
+                </Select>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  disabled={loading || page <= 1}
+                  onClick={() => setPage((current) => Math.max(1, current - 1))}
+                >
+                  上一页
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  disabled={loading || page >= totalPages}
+                  onClick={() => setPage((current) => Math.min(totalPages, current + 1))}
+                >
+                  下一页
+                </button>
+              </div>
+            </div>
+          </>
         ) : (
-          <Empty>没有匹配的用户。</Empty>
+          <Empty>{loading ? '正在加载用户列表…' : '没有匹配的用户。'}</Empty>
         )}
       </div>
 

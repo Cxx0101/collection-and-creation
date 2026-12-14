@@ -191,13 +191,8 @@ func (s *Server) generateDirectCloneVideo(ctx context.Context, job models.Studio
 			return nil, err
 		}
 	}
-	data, err := s.pollDirectCloneVideo(ctx, job.ID, provider, taskID)
-	if err != nil {
-		return nil, err
-	}
-
 	generatedPath := filepath.Join(tempDir, "generated.mp4")
-	if err := os.WriteFile(generatedPath, data, 0o600); err != nil {
+	if err := s.pollDirectCloneVideoToFile(ctx, job.ID, provider, taskID, generatedPath); err != nil {
 		return nil, err
 	}
 	finalPath := filepath.Join(tempDir, "final.mp4")
@@ -341,27 +336,27 @@ func cloneCutsMatch(planned []cloneSceneInput, detected []cloneClipRange) bool {
 	return detectedIndex == len(detected)
 }
 
-func (s *Server) pollDirectCloneVideo(ctx context.Context, jobID uint, provider ai.Provider, taskID string) ([]byte, error) {
+func (s *Server) pollDirectCloneVideoToFile(ctx context.Context, jobID uint, provider ai.Provider, taskID, destination string) error {
 	pollCtx, cancel := context.WithTimeout(ctx, 25*time.Minute)
 	defer cancel()
 	for {
 		if err := s.ensureJobRunning(jobID); err != nil {
-			return nil, err
+			return err
 		}
 		status, err := ai.PollVideo(pollCtx, provider, ai.VideoTask{ID: taskID})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		switch status.State {
 		case "succeeded":
-			data, _, err := ai.Download(pollCtx, status.URL)
-			return data, err
+			_, _, err := ai.DownloadToFile(pollCtx, status.URL, destination)
+			return err
 		case "failed", "cancelled", "expired":
-			return nil, fmt.Errorf("供应商任务结束：%s", status.State)
+			return fmt.Errorf("供应商任务结束：%s", status.State)
 		}
 		select {
 		case <-pollCtx.Done():
-			return nil, pollCtx.Err()
+			return pollCtx.Err()
 		case <-time.After(10 * time.Second):
 		}
 	}

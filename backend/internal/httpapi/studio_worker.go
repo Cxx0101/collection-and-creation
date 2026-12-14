@@ -72,7 +72,11 @@ func (s *Server) claimStudioJobs(ctx context.Context) {
 				<-studioSlots
 			}()
 			runCtx, cancel := context.WithTimeout(ctx, 35*time.Minute)
-			defer cancel()
+			s.registerStudioCancel(jobID, cancel)
+			defer func() {
+				s.unregisterStudioCancel(jobID)
+				cancel()
+			}()
 			s.processStudioJob(runCtx, jobID)
 		}(job.ID)
 	}

@@ -9,9 +9,12 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -22,9 +25,24 @@ import (
 	"sparkstudio/backend/internal/tikhub"
 )
 
+func workerSlotCount(envKey string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(envKey))
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return fallback
+	}
+	if n > 16 {
+		return 16
+	}
+	return n
+}
+
 var (
-	studioSlots     = make(chan struct{}, 2)
-	collectionSlots = make(chan struct{}, 3)
+	studioSlots     = make(chan struct{}, workerSlotCount("STUDIO_WORKER_CONCURRENCY", 2))
+	collectionSlots = make(chan struct{}, workerSlotCount("COLLECTION_WORKER_CONCURRENCY", 3))
 )
 
 func (s *Server) StartWorkers(ctx context.Context) (func(context.Context) error, error) {
@@ -137,7 +155,11 @@ func (s *Server) claimCollectionJobs(ctx context.Context) {
 				<-collectionSlots
 			}()
 			runCtx, cancel := context.WithTimeout(ctx, 12*time.Minute)
-			defer cancel()
+			s.registerCollectionCancel(batchID, cancel)
+			defer func() {
+				s.unregisterCollectionCancel(batchID)
+				cancel()
+			}()
 			s.processCollectionBatch(runCtx, batchID)
 		}()
 	}
@@ -210,7 +232,8 @@ func (s *Server) processCollectionBatch(ctx context.Context, batchID uint) {
 			BatchID: batch.ID, OwnerUserID: batch.OwnerUserID, Platform: batch.Platform,
 			ExternalID: item.ExternalID, Title: item.Title, Description: item.Description,
 			Author: item.Author, Heat: item.Heat, URL: item.URL, CoverURL: item.CoverURL,
-			MediaURL: item.MediaURL, ContentType: item.ContentType, Duration: item.Duration,
+			CoverObjectKey: item.CoverObjectKey,
+			MediaURL:       item.MediaURL, ContentType: item.ContentType, Duration: item.Duration,
 			PublishedAt: item.PublishedAt, MetricsJSON: string(metrics), RawJSON: string(raw),
 			Seed: i % 6, Saved: true,
 		})
@@ -221,37 +244,61 @@ func (s *Server) processCollectionBatch(ctx context.Context, batchID uint) {
 }
 
 func (s *Server) persistCollectionCovers(ctx context.Context, batch models.CollectionBatch, items []tikhub.Item) ([]tikhub.Item, error) {
-	client := egress.MediaClient(15 * time.Second)
-	for index := range items {
-		coverURL := strings.TrimSpace(items[index].CoverURL)
-		if coverURL == "" || len(items[index].ExternalID) == 0 {
-			continue
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, coverURL, nil)
-		if err != nil {
-			continue
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			continue
-		}
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		resp.Body.Close()
-		if readErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || len(raw) == 0 {
-			continue
-		}
-		ext := extensionForMIME(resp.Header.Get("Content-Type"), coverURL)
-		raw, ext = normalizeStoredImage(ctx, raw, resp.Header.Get("Content-Type"), ext)
-		key := newObjectKey(fmt.Sprintf("collection/%d/covers", batch.ID), ext)
-		contentType := resp.Header.Get("Content-Type")
-		if ext == ".jpg" && !strings.Contains(contentType, "jpeg") {
-			contentType = "image/jpeg"
-		}
-		if err := s.putObject(ctx, key, bytes.NewReader(raw), int64(len(raw)), contentType); err != nil {
-			continue
-		}
-		items[index].CoverURL = s.objectURL(key)
+	if len(items) == 0 {
+		return items, nil
 	}
+	client := egress.MediaClient(15 * time.Second)
+	workerCount := 4
+	if len(items) < workerCount {
+		workerCount = len(items)
+	}
+	jobs := make(chan int, len(items))
+	for index := range items {
+		jobs <- index
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for w := 0; w < workerCount; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for index := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				coverURL := strings.TrimSpace(items[index].CoverURL)
+				if coverURL == "" || len(items[index].ExternalID) == 0 {
+					continue
+				}
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, coverURL, nil)
+				if err != nil {
+					continue
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					continue
+				}
+				raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+				resp.Body.Close()
+				if readErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || len(raw) == 0 {
+					continue
+				}
+				ext := extensionForMIME(resp.Header.Get("Content-Type"), coverURL)
+				raw, ext = normalizeStoredImage(ctx, raw, resp.Header.Get("Content-Type"), ext)
+				key := newObjectKey(fmt.Sprintf("collection/%d/covers", batch.ID), ext)
+				contentType := resp.Header.Get("Content-Type")
+				if ext == ".jpg" && !strings.Contains(contentType, "jpeg") {
+					contentType = "image/jpeg"
+				}
+				if err := s.putObject(ctx, key, bytes.NewReader(raw), int64(len(raw)), contentType); err != nil {
+					continue
+				}
+				items[index].CoverURL = s.objectURL(key)
+				items[index].CoverObjectKey = key
+			}
+		}()
+	}
+	wg.Wait()
 	return items, nil
 }
 

@@ -84,6 +84,7 @@ export default function LibraryPage() {
   const [products, setProducts] = useState<Product[]>([])
   const [filter, setFilter] = useState<AssetFilter>('all')
   const [search, setSearch] = useState('')
+  const [visibleCount, setVisibleCount] = useState(30)
   const [selected, setSelected] = useState<number[]>([])
   const [assetDetail, setAssetDetail] = useState<Asset | null>(null)
   const [uploadOpen, setUploadOpen] = useState(false)
@@ -126,6 +127,7 @@ export default function LibraryPage() {
     const query = new URLSearchParams()
     if (filter !== 'all') query.set('kind', filter)
     if (search.trim()) query.set('q', search.trim())
+    setVisibleCount(30)
     setAssetsLoading(true)
     const timer = window.setTimeout(() => {
       void api<Asset[]>(`/assets?${query.toString()}`, { signal: controller.signal })
@@ -184,6 +186,8 @@ export default function LibraryPage() {
   }
 
   const deleteAsset = async (id: number) => {
+    if (busy) return
+    setBusy(true)
     try {
       await del(`/assets/${id}`)
       setAssets((current) => current.filter((asset) => asset.id !== id))
@@ -193,10 +197,14 @@ export default function LibraryPage() {
       toast('素材已删除')
     } catch (error) {
       toast(error instanceof Error ? error.message : '删除失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
   const batchDelete = async () => {
+    if (busy || !selected.length) return
+    setBusy(true)
     try {
       await post('/assets/batch-delete', { ids: selected })
       setAssets((current) => current.filter((asset) => !selected.includes(asset.id)))
@@ -205,11 +213,15 @@ export default function LibraryPage() {
       toast('已批量删除所选素材')
     } catch (error) {
       toast(error instanceof Error ? error.message : '批量删除失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
   const downloadZip = async () => {
+    if (busy) return
     if (!selected.length) return toast('请先选择要打包的素材', 'error')
+    setBusy(true)
     try {
       const res = await fetch(`/api/v1/assets/zip?ids=${selected.join(',')}`, {
         headers: { Authorization: `Bearer ${getToken() || ''}` },
@@ -228,6 +240,8 @@ export default function LibraryPage() {
       toast('ZIP 已开始下载', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : 'ZIP 下载失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -311,6 +325,8 @@ export default function LibraryPage() {
   }
 
   const removeProduct = async (id: number) => {
+    if (busy) return
+    setBusy(true)
     try {
       await del(`/products/${id}`)
       setProducts((current) => current.filter((item) => item.id !== id))
@@ -318,6 +334,8 @@ export default function LibraryPage() {
       toast('商品已删除')
     } catch (error) {
       toast(error instanceof Error ? error.message : '商品删除失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -443,71 +461,74 @@ export default function LibraryPage() {
           {assetsLoading ? (
             <LibrarySkeleton />
           ) : assets.length ? (
-            <div className="grid-5">
-              {assets.map((asset) => {
-                const checked = selected.includes(asset.id)
-                const previewable = asset.kind === 'image' && Boolean(asset.url)
-                return (
-                  <article key={asset.id} className="aligned-card media-list-card" style={{ borderColor: checked ? 'var(--accent)' : undefined, background: checked ? 'var(--accent-soft)' : undefined }}>
-                    <div
-                      className={`art-thumb${asset.kind === 'video' ? ' video-art-thumb' : ''}${previewable ? ' is-previewable' : ''}`}
-                      role={previewable ? 'button' : undefined}
-                      tabIndex={previewable ? 0 : undefined}
-                      aria-label={previewable ? `查看「${asset.name}」大图` : undefined}
-                      onClick={previewable ? () => setAssetDetail(asset) : undefined}
-                      onKeyDown={
-                        previewable
-                          ? (event) => {
-                              if (event.key === 'Enter' || event.key === ' ') {
-                                event.preventDefault()
-                                setAssetDetail(asset)
+            <>
+              <div className="grid-5">
+                {assets.slice(0, visibleCount).map((asset) => {
+                  const checked = selected.includes(asset.id)
+                  const previewable = asset.kind === 'image' && Boolean(asset.url)
+                  return (
+                    <article key={asset.id} className="aligned-card media-list-card" style={{ borderColor: checked ? 'var(--accent)' : undefined, background: checked ? 'var(--accent-soft)' : undefined }}>
+                      <div
+                        className={`art-thumb${asset.kind === 'video' ? ' video-art-thumb' : ''}${previewable ? ' is-previewable' : ''}`}
+                        role={previewable ? 'button' : undefined}
+                        tabIndex={previewable ? 0 : undefined}
+                        aria-label={previewable ? `查看「${asset.name}」大图` : undefined}
+                        onClick={previewable ? () => setAssetDetail(asset) : undefined}
+                        onKeyDown={
+                          previewable
+                            ? (event) => {
+                                if (event.key === 'Enter' || event.key === ' ') {
+                                  event.preventDefault()
+                                  setAssetDetail(asset)
+                                }
                               }
-                            }
-                          : undefined
-                      }
-                    >
-                      <Artwork seed={asset.seed} label={asset.name} sublabel={`${asset.source} · ${asset.size}`} url={asset.url} kind={asset.kind} fit="contain" />
-                      <div className="thumb-overlay-top">
-                        <span className="thumb-pill">{(asset.kind || 'file').toUpperCase()}</span>
-                        <button
-                          type="button"
-                          className="thumb-pill"
-                          style={{ pointerEvents: 'auto', cursor: 'pointer', background: checked ? 'var(--accent)' : 'rgba(9,9,11,0.72)' }}
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            setSelected((current) =>
-                              checked ? current.filter((id) => id !== asset.id) : [...new Set([...current, asset.id])],
-                            )
-                          }}
-                        >
-                          {checked ? '已选' : '多选'}
+                            : undefined
+                        }
+                      >
+                        <Artwork seed={asset.seed} label={asset.name} sublabel={`${asset.source} · ${asset.size}`} url={asset.url} kind={asset.kind} fit="contain" />
+                        <div className="thumb-overlay-top">
+                          <span className="thumb-pill">{(asset.kind || 'file').toUpperCase()}</span>
+                          <button
+                            type="button"
+                            className="thumb-pill"
+                            style={{ pointerEvents: 'auto', cursor: 'pointer', background: checked ? 'var(--accent)' : 'rgba(9,9,11,0.72)' }}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setSelected((current) =>
+                                checked ? current.filter((id) => id !== asset.id) : [...new Set([...current, asset.id])],
+                              )
+                            }}
+                          >
+                            {checked ? '已选' : '多选'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="card-body-flex">
+                        <h3 className="media-card-title" title={asset.name}>{asset.name}</h3>
+                        <div className="media-card-meta">
+                          {asset.source} · {asset.size} · {relativeTime(asset.createdAt)}
+                        </div>
+                      </div>
+                      <div className="card-footer-stick">
+                        <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setConfirmDelete({ type: 'asset', id: asset.id, label: asset.name })}>
+                          删除
+                        </button>
+                        <button type="button" className="btn btn-outline btn-sm" disabled={reusingAssetId !== null} onClick={() => void reuseAsset(asset)}>
+                          {reusingAssetId === asset.id ? '正在带入…' : '再次创作'}
                         </button>
                       </div>
-                      {/* {previewable ? (
-                        <span className="asset-thumb-hover-hint">
-                          <EyeIcon size={14} />
-                          点击查看
-                        </span>
-                      ) : null} */}
-                    </div>
-                    <div className="card-body-flex">
-                      <h3 className="media-card-title" title={asset.name}>{asset.name}</h3>
-                      <div className="media-card-meta">
-                        {asset.source} · {asset.size} · {relativeTime(asset.createdAt)}
-                      </div>
-                    </div>
-                    <div className="card-footer-stick">
-                      <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setConfirmDelete({ type: 'asset', id: asset.id, label: asset.name })}>
-                        删除
-                      </button>
-                      <button type="button" className="btn btn-outline btn-sm" disabled={reusingAssetId !== null} onClick={() => void reuseAsset(asset)}>
-                        {reusingAssetId === asset.id ? '正在带入…' : '再次创作'}
-                      </button>
-                    </div>
-                  </article>
-                )
-              })}
-            </div>
+                    </article>
+                  )
+                })}
+              </div>
+              {assets.length > visibleCount ? (
+                <div style={{ display: 'flex', justifyContent: 'center', marginTop: 16 }}>
+                  <button type="button" className="btn btn-outline" onClick={() => setVisibleCount((current) => current + 30)}>
+                    加载更多（已显示 {Math.min(visibleCount, assets.length)} / {assets.length}）
+                  </button>
+                </div>
+              ) : null}
+            </>
           ) : (
             <EmptyState>当前筛选下暂无素材。上传商品图或完成一次 AI 创作后，产物会自动归档到这里。</EmptyState>
           )}

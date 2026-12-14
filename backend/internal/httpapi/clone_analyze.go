@@ -411,20 +411,15 @@ func (s *Server) resolveCloneAnalysis(
 			if !strings.HasPrefix(mimeType, "image/") {
 				continue
 			}
-			key, err := s.storeCloneSourceImage(ctx, job.ID, job.OwnerUserID, index+1, data, mimeType)
+			key, normalizedData, normalizedMIME, err := s.storeCloneSourceImage(ctx, job.ID, job.OwnerUserID, index+1, data, mimeType)
 			if err != nil {
 				return media, nil, nil, err
-			}
-			if browserUnsafeImage(mimeType, "") {
-				if converted, convErr := transcodeImageToJPEG(ctx, data); convErr == nil && len(converted) > 0 {
-					data, mimeType = converted, "image/jpeg"
-				}
 			}
 			media.SourceImageKeys = append(media.SourceImageKeys, key)
 			media.SourceImageURLs = append(media.SourceImageURLs, s.objectURL(key))
 			references = append(references, ai.Reference{
 				Name: fmt.Sprintf("原帖图片%d", index+1), Kind: "image",
-				Role: "composition_reference", MIME: mimeType, Data: data,
+				Role: "composition_reference", MIME: normalizedMIME, Data: normalizedData,
 			})
 		}
 		media.SourceRefCount = len(media.SourceImageKeys)
@@ -496,11 +491,7 @@ func (s *Server) resolveCloneAnalysis(
 	media.RangeFrameRefs = rangeRefs
 	references = append(references, evidenceReferences...)
 	rangeLabels = labels
-	videoData, err := os.ReadFile(sourcePath)
-	if err != nil {
-		return media, nil, nil, err
-	}
-	media.VideoKey, err = s.storeCloneSourceVideo(ctx, job.ID, job.OwnerUserID, videoData, mimeType, cloneExtensionForMIME(mimeType))
+	media.VideoKey, err = s.storeCloneSourceVideoFile(ctx, job.ID, job.OwnerUserID, sourcePath, mimeType, cloneExtensionForMIME(mimeType))
 	if err != nil {
 		return media, nil, nil, err
 	}
@@ -541,17 +532,15 @@ func (s *Server) obtainCloneVideo(ctx context.Context, ownerID uint, req *cloneA
 		pageURL = firstNonEmptyText(item.URL, pageURL)
 		if item.MediaURL != "" {
 			downloadCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-			data, mimeType, err := s.downloadCloneResource(downloadCtx, item.MediaURL, referer, cloneSourceMaxBytes)
+			mimeType, err := s.downloadCloneResourceToFile(downloadCtx, item.MediaURL, referer, destination, cloneSourceMaxBytes)
 			cancel()
 			switch {
 			case err != nil:
 				attempts = append(attempts, "采集直链："+err.Error())
 			case !cloneVideoContentType(mimeType):
+				_ = os.Remove(destination)
 				attempts = append(attempts, "采集直链未返回视频文件")
 			default:
-				if err := os.WriteFile(destination, data, 0o600); err != nil {
-					return cloneVideoProbe{}, "", err
-				}
 				if probe, probeErr := probeCloneVideo(ctx, destination); probeErr == nil {
 					return probe, firstNonEmptyText(mimeType, "video/mp4"), nil
 				}
@@ -614,15 +603,13 @@ func (s *Server) refreshCloneDouyinVideo(ctx context.Context, pageURL, destinati
 	}
 	downloadCtx, downloadCancel := context.WithTimeout(ctx, 90*time.Second)
 	defer downloadCancel()
-	data, mimeType, err := s.downloadCloneResource(downloadCtx, video.MediaURL, "https://www.douyin.com/", cloneSourceMaxBytes)
+	mimeType, err := s.downloadCloneResourceToFile(downloadCtx, video.MediaURL, "https://www.douyin.com/", destination, cloneSourceMaxBytes)
 	if err != nil {
 		return cloneVideoProbe{}, "", fmt.Errorf("刷新直链下载失败：%w", err)
 	}
 	if !cloneVideoContentType(mimeType) {
+		_ = os.Remove(destination)
 		return cloneVideoProbe{}, "", errors.New("刷新直链未返回视频文件")
-	}
-	if err := os.WriteFile(destination, data, 0o600); err != nil {
-		return cloneVideoProbe{}, "", err
 	}
 	probe, err := probeCloneVideo(ctx, destination)
 	if err != nil {

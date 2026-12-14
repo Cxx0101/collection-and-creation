@@ -21,46 +21,53 @@ type InspirationMedia = { id: string; name: string; url: string }
 type InspirationDetail = InspirationCard & { media: InspirationMedia[]; coverIndex: number; submittedName?: string }
 type ListResponse = { items: InspirationCard[]; hasMore: boolean; categories: string[] }
 
-const COVER_LOAD_TIMEOUT_MS = 12_000
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 
-function preloadCover(item: InspirationCard) {
-  if (!item.coverUrl) return Promise.resolve()
-  return new Promise<void>((resolve) => {
-    let timer = 0
-    let finished = false
-    let media: HTMLImageElement | HTMLVideoElement
-    const finish = () => {
-      if (finished) return
-      finished = true
-      window.clearTimeout(timer)
-      if (media instanceof HTMLVideoElement) {
-        media.removeAttribute('src')
-        media.load()
+let sharedReducedMotion: boolean | null = null
+const reducedMotionListeners = new Set<(matches: boolean) => void>()
+let reducedMotionMedia: MediaQueryList | null = null
+
+function getReducedMotion() {
+  if (sharedReducedMotion === null && typeof window !== 'undefined') {
+    reducedMotionMedia = window.matchMedia(REDUCED_MOTION_QUERY)
+    sharedReducedMotion = reducedMotionMedia.matches
+    reducedMotionMedia.addEventListener('change', (event) => {
+      sharedReducedMotion = event.matches
+      reducedMotionListeners.forEach((listener) => listener(event.matches))
+    })
+  }
+  return sharedReducedMotion ?? false
+}
+
+function useReducedMotion() {
+  const [matches, setMatches] = useState(getReducedMotion)
+  useEffect(() => {
+    setMatches(getReducedMotion())
+    reducedMotionListeners.add(setMatches)
+    return () => {
+      reducedMotionListeners.delete(setMatches)
+    }
+  }, [])
+  return matches
+}
+
+let sharedVideoObserver: IntersectionObserver | null = null
+const videoObserverCallbacks = new WeakMap<Element, (visible: boolean) => void>()
+
+function observeVideoVisibility(el: HTMLVideoElement, onVisible: (visible: boolean) => void) {
+  if (!sharedVideoObserver) {
+    sharedVideoObserver = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        videoObserverCallbacks.get(entry.target)?.(entry.isIntersecting)
       }
-      resolve()
-    }
-
-    timer = window.setTimeout(finish, COVER_LOAD_TIMEOUT_MS)
-    if (item.kind === 'video') {
-      const video = document.createElement('video')
-      media = video
-      video.preload = 'metadata'
-      video.muted = true
-      video.playsInline = true
-      video.onloadedmetadata = finish
-      video.onerror = finish
-      video.src = item.coverUrl
-      video.load()
-      return
-    }
-
-    const image = new Image()
-    media = image
-    image.onload = finish
-    image.onerror = finish
-    image.src = item.coverUrl
-  })
+    })
+  }
+  videoObserverCallbacks.set(el, onVisible)
+  sharedVideoObserver.observe(el)
+  return () => {
+    videoObserverCallbacks.delete(el)
+    sharedVideoObserver?.unobserve(el)
+  }
 }
 
 function mediaLabel(item: InspirationCard) {
@@ -71,19 +78,11 @@ function mediaLabel(item: InspirationCard) {
 function Cover({ item }: { item: InspirationCard }) {
   const [ratio, setRatio] = useState(4 / 3)
   const [unavailable, setUnavailable] = useState(false)
-  const [reducedMotion, setReducedMotion] = useState(() => window.matchMedia(REDUCED_MOTION_QUERY).matches)
+  const reducedMotion = useReducedMotion()
   const videoRef = useRef<HTMLVideoElement>(null)
   const updateRatio = (width: number, height: number) => {
     if (width > 0 && height > 0) setRatio(width / height)
   }
-
-  useEffect(() => {
-    const preference = window.matchMedia(REDUCED_MOTION_QUERY)
-    const updatePreference = () => setReducedMotion(preference.matches)
-    preference.addEventListener('change', updatePreference)
-    updatePreference()
-    return () => preference.removeEventListener('change', updatePreference)
-  }, [])
 
   useEffect(() => {
     const video = videoRef.current
@@ -91,16 +90,15 @@ function Cover({ item }: { item: InspirationCard }) {
       video?.pause()
       return
     }
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) {
+    const unobserve = observeVideoVisibility(video, (visible) => {
+      if (visible) {
         void video.play().catch(() => undefined)
       } else {
         video.pause()
       }
     })
-    observer.observe(video)
     return () => {
-      observer.disconnect()
+      unobserve()
       video.pause()
     }
   }, [item.coverUrl, item.kind, reducedMotion, unavailable])
@@ -125,7 +123,7 @@ function Cover({ item }: { item: InspirationCard }) {
         <img
           src={item.coverUrl}
           alt=""
-          loading="eager"
+          loading="lazy"
           decoding="async"
           onLoad={({ currentTarget }) => updateRatio(currentTarget.naturalWidth, currentTarget.naturalHeight)}
           onError={() => setUnavailable(true)}
@@ -629,8 +627,6 @@ function InspirationGallery({ submitted, category, onCategories, onClear }: {
       const data = await api<ListResponse>(`/public/inspirations?${params}`, { signal: request.signal })
       if (request.signal.aborted) return
       onCategories(data.categories ?? [])
-      await Promise.allSettled(data.items.map(preloadCover))
-      if (request.signal.aborted) return
       setItems((current) => {
         if (nextPage === 1) return data.items
         const existing = new Set(current.map((item) => item.id))

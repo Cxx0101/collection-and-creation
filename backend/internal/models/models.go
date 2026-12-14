@@ -70,7 +70,7 @@ type PaymentOrder struct {
 	PayURL          string     `gorm:"size:1024" json:"payUrl"`
 	PayMode         string     `gorm:"size:16" json:"payMode"`
 	ExternalTradeNo string     `gorm:"size:128;index" json:"externalTradeNo"`
-	PaidAt          *time.Time `json:"paidAt"`
+	PaidAt          *time.Time `gorm:"index" json:"paidAt"`
 	ExpiresAt       time.Time  `json:"expiresAt"`
 	CreatedAt       time.Time  `json:"createdAt"`
 	UpdatedAt       time.Time  `json:"updatedAt"`
@@ -94,7 +94,7 @@ type CreditTransaction struct {
 	BalanceAfter   int64     `json:"balanceAfter"`
 	Note           string    `gorm:"size:255" json:"note"`
 	DetailJSON     string    `gorm:"type:longtext" json:"detail"`
-	CreatedAt      time.Time `json:"createdAt"`
+	CreatedAt      time.Time `gorm:"index" json:"createdAt"`
 }
 
 type ProviderConfig struct {
@@ -271,6 +271,7 @@ type StudioJob struct {
 	OwnerUserID    uint       `gorm:"index" json:"ownerUserId"`
 	ProviderID     uint       `gorm:"index;default:0" json:"providerId"`
 	UserProviderID uint       `gorm:"index;default:0" json:"userProviderId"`
+	AnalysisJobID  uint       `gorm:"index;default:0" json:"analysisJobId,omitempty"`
 	Tool           string     `gorm:"size:64;index" json:"tool"`
 	ToolName       string     `gorm:"size:64" json:"toolName"`
 	ModelSource    string     `gorm:"size:16" json:"modelSource"`

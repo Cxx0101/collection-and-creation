@@ -171,26 +171,37 @@ func (s *Server) submittedCloneRender(ownerID, analysisID uint, mode string) (*m
 	if analysisID == 0 {
 		return nil, nil
 	}
+	statuses := []string{"queued", "running", "waiting_for_user", "succeeded"}
 	var job models.StudioJob
 	err := s.DB.Where(
-		"owner_user_id = ? AND tool = ? AND params_json LIKE ? AND status IN ?",
-		ownerID, "clone_"+mode, fmt.Sprintf(`%%"analysisJobId":%d%%`, analysisID),
-		[]string{"queued", "running", "waiting_for_user", "succeeded"},
+		"owner_user_id = ? AND tool = ? AND analysis_job_id = ? AND status IN ?",
+		ownerID, "clone_"+mode, analysisID, statuses,
 	).Order("id desc").First(&job).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
+	if err == nil {
+		return &job, nil
 	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	// Fallback for legacy records created before analysis_job_id was indexed.
+	var legacy []models.StudioJob
+	err = s.DB.Where(
+		"owner_user_id = ? AND tool = ? AND analysis_job_id = 0 AND params_json LIKE ? AND status IN ?",
+		ownerID, "clone_"+mode, fmt.Sprintf(`%%"analysisJobId":%d%%`, analysisID), statuses,
+	).Order("id desc").Find(&legacy).Error
 	if err != nil {
 		return nil, err
 	}
-	var params map[string]interface{}
-	if err := json.Unmarshal([]byte(job.ParamsJSON), &params); err != nil {
-		return nil, err
+	for index := range legacy {
+		var params map[string]interface{}
+		if json.Unmarshal([]byte(legacy[index].ParamsJSON), &params) != nil {
+			continue
+		}
+		if uint(numberAsInt(params["analysisJobId"])) == analysisID {
+			return &legacy[index], nil
+		}
 	}
-	if uint(numberAsInt(params["analysisJobId"])) != analysisID {
-		return nil, nil
-	}
-	return &job, nil
+	return nil, nil
 }
 
 func cloneArkProtocol(protocol string) bool {

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
-import { useApp } from './AppContext'
+import { useToasts } from './AppContext'
 import { CloseIcon } from './icons'
 
 export function LoadingScreen() {
@@ -7,7 +7,7 @@ export function LoadingScreen() {
 }
 
 export function ToastHost() {
-  const { toasts, dismissToast } = useApp()
+  const { toasts, dismissToast } = useToasts()
   return (
     <div className="toast-stack" id="toastStack" aria-live="polite">
       {toasts.map((item) => (

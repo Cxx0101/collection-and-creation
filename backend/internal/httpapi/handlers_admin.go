@@ -41,55 +41,85 @@ func (s *Server) AdminStats(c *gin.Context) {
 		FailWithError(c, http.StatusServiceUnavailable, "数据库连接不可用", err)
 		return
 	}
-	var totalUsers, activeUsers, todayUsers, studioJobs, studioQueued, studioRunning, waitingJobs int64
-	var collectionJobs, collectionQueued, collectionRunning, collectionPages, activeWorkflows, workflowJobs int64
-	var revenue, todayConsumed, yesterdayRevenue int64
-	var pendingOrders, registrationEnabled int64
 	queryDB := s.DB.WithContext(ctx)
-	counts := []struct {
-		query *gorm.DB
-		dest  *int64
-	}{
-		{queryDB.Model(&models.User{}).Where("role = ?", "user"), &totalUsers},
-		{queryDB.Model(&models.User{}).Where("role = ? AND status = ?", "user", "active"), &activeUsers},
-		{queryDB.Model(&models.User{}).Where("role = ? AND created_at >= ?", "user", today), &todayUsers},
-		{queryDB.Model(&models.StudioJob{}).Where("status IN ?", []string{"queued", "running", "waiting_for_user"}), &studioJobs},
-		{queryDB.Model(&models.StudioJob{}).Where("status = ?", "queued"), &studioQueued},
-		{queryDB.Model(&models.StudioJob{}).Where("status = ?", "running"), &studioRunning},
-		{queryDB.Model(&models.StudioJob{}).Where("status = ?", "waiting_for_user"), &waitingJobs},
-		{queryDB.Model(&models.CollectionBatch{}).Where("status IN ?", []string{"queued", "running"}), &collectionJobs},
-		{queryDB.Model(&models.CollectionBatch{}).Where("status = ?", "queued"), &collectionQueued},
-		{queryDB.Model(&models.CollectionBatch{}).Where("status = ?", "running"), &collectionRunning},
-		{queryDB.Model(&models.Workflow{}).Where("enabled = ? AND schedule <> ?", true, "manual"), &activeWorkflows},
-		{queryDB.Model(&models.WorkflowRun{}).Where("status IN ?", []string{"queued", "running"}), &workflowJobs},
-		{queryDB.Model(&models.PaymentOrder{}).Where("status = ? AND expires_at > ?", "pending", time.Now()), &pendingOrders},
-		{queryDB.Model(&models.SystemSetting{}).Where("`key` = ? AND value = ?", "registration.enabled", "true"), &registrationEnabled},
+	var userStats struct {
+		Total  int64
+		Active int64
+		Today  int64
 	}
-	for _, count := range counts {
-		if err := count.query.Count(count.dest).Error; err != nil {
-			FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
-			return
-		}
+	if err := queryDB.Model(&models.User{}).Where("role = ?", "user").Select(
+		"COUNT(*) AS total, COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0) AS active, COALESCE(SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END), 0) AS today",
+		today,
+	).Scan(&userStats).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
+		return
 	}
-	totals := []struct {
-		query *gorm.DB
-		dest  *int64
-	}{
-		{queryDB.Model(&models.CollectionBatch{}).Where("status = ? AND created_at >= ?", "succeeded", today).Select("COALESCE(SUM(pages_fetched),0)"), &collectionPages},
-		{queryDB.Model(&models.PaymentOrder{}).Where("status = ?", "paid").Select("COALESCE(SUM(amount_cents),0)"), &revenue},
-		{queryDB.Model(&models.PaymentOrder{}).Where("status = ? AND paid_at >= ? AND paid_at < ?", "paid", today.AddDate(0, 0, -1), today).Select("COALESCE(SUM(amount_cents),0)"), &yesterdayRevenue},
-		{queryDB.Model(&models.CreditTransaction{}).Where("created_at >= ? AND delta_consumed > 0", today).Select("COALESCE(SUM(delta_consumed),0)"), &todayConsumed},
+	var studioStats struct {
+		Queued  int64
+		Running int64
+		Waiting int64
 	}
-	for _, total := range totals {
-		if err := total.query.Scan(total.dest).Error; err != nil {
-			FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
-			return
-		}
+	if err := queryDB.Model(&models.StudioJob{}).Where("status IN ?", []string{"queued", "running", "waiting_for_user"}).Select(
+		"COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0) AS queued, COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0) AS running, COALESCE(SUM(CASE WHEN status = 'waiting_for_user' THEN 1 ELSE 0 END), 0) AS waiting",
+	).Scan(&studioStats).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
+		return
 	}
+	var collectionStats struct {
+		Queued  int64
+		Running int64
+	}
+	if err := queryDB.Model(&models.CollectionBatch{}).Where("status IN ?", []string{"queued", "running"}).Select(
+		"COALESCE(SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END), 0) AS queued, COALESCE(SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END), 0) AS running",
+	).Scan(&collectionStats).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
+		return
+	}
+	var activeWorkflows, workflowJobs, collectionPages, todayConsumed int64
+	if err := queryDB.Model(&models.Workflow{}).Where("enabled = ? AND schedule <> ?", true, "manual").Count(&activeWorkflows).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
+		return
+	}
+	if err := queryDB.Model(&models.WorkflowRun{}).Where("status IN ?", []string{"queued", "running"}).Count(&workflowJobs).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
+		return
+	}
+	if err := queryDB.Model(&models.CollectionBatch{}).Where("status = ? AND created_at >= ?", "succeeded", today).Select("COALESCE(SUM(pages_fetched),0)").Scan(&collectionPages).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
+		return
+	}
+	var orderStats struct {
+		Pending          int64
+		Revenue          int64
+		TodayRevenue     int64
+		YesterdayRevenue int64
+	}
+	if err := queryDB.Model(&models.PaymentOrder{}).Select(
+		"COALESCE(SUM(CASE WHEN status = 'pending' AND expires_at > ? THEN 1 ELSE 0 END), 0) AS pending, "+
+			"COALESCE(SUM(CASE WHEN status = 'paid' THEN amount_cents ELSE 0 END), 0) AS revenue, "+
+			"COALESCE(SUM(CASE WHEN status = 'paid' AND paid_at >= ? THEN amount_cents ELSE 0 END), 0) AS today_revenue, "+
+			"COALESCE(SUM(CASE WHEN status = 'paid' AND paid_at >= ? AND paid_at < ? THEN amount_cents ELSE 0 END), 0) AS yesterday_revenue",
+		time.Now(), today, today.AddDate(0, 0, -1), today,
+	).Scan(&orderStats).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
+		return
+	}
+	if err := queryDB.Model(&models.CreditTransaction{}).Where("created_at >= ? AND delta_consumed > 0", today).Select("COALESCE(SUM(delta_consumed),0)").Scan(&todayConsumed).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "运营统计加载失败", err)
+		return
+	}
+	totalUsers, activeUsers, todayUsers := userStats.Total, userStats.Active, userStats.Today
+	studioQueued, studioRunning, waitingJobs := studioStats.Queued, studioStats.Running, studioStats.Waiting
+	studioJobs := studioQueued + studioRunning + waitingJobs
+	collectionQueued, collectionRunning := collectionStats.Queued, collectionStats.Running
+	collectionJobs := collectionQueued + collectionRunning
+	pendingOrders := orderStats.Pending
+	revenue, todayRevenue, yesterdayRevenue := orderStats.Revenue, orderStats.TodayRevenue, orderStats.YesterdayRevenue
+	registrationEnabled := s.SettingBool("registration.enabled", false)
 	activeJobs := studioJobs + collectionJobs + workflowJobs
 	var growth *float64
 	if yesterdayRevenue > 0 {
-		change := float64(revenue-yesterdayRevenue) / float64(yesterdayRevenue) * 100
+		change := float64(todayRevenue-yesterdayRevenue) / float64(yesterdayRevenue) * 100
 		growth = &change
 	}
 	pool := db.Stats()
@@ -102,10 +132,14 @@ func (s *Server) AdminStats(c *gin.Context) {
 		Fail(c, http.StatusServiceUnavailable, "生产数据库需要 MySQL 5.7 或 8")
 		return
 	}
-	var storage models.StorageConfig
-	if err := s.DB.WithContext(ctx).Where("enabled = ?", true).First(&storage).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+	storageCfg, err := s.activeStorageConfig()
+	if err != nil {
 		FailWithError(c, http.StatusServiceUnavailable, "读取存储状态失败", err)
 		return
+	}
+	var storage models.StorageConfig
+	if storageCfg != nil {
+		storage = *storageCfg
 	}
 	var tk models.TikhubConfig
 	if err := s.DB.WithContext(ctx).First(&tk).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -126,7 +160,7 @@ func (s *Server) AdminStats(c *gin.Context) {
 		"storage":              gin.H{"provider": storage.Provider, "bucket": storage.Bucket, "enabled": storage.Enabled},
 		"tikhub":               gin.H{"enabled": tk.Enabled, "baseUrl": tk.BaseURL},
 		"revenueChangePercent": growth,
-		"registrationEnabled":  registrationEnabled > 0,
+		"registrationEnabled":  registrationEnabled,
 		"database":             gin.H{"version": version, "inUse": pool.InUse, "maxOpen": pool.MaxOpenConnections, "healthy": true},
 		"workers": gin.H{
 			"running": studioRunning + collectionRunning, "queued": studioQueued + collectionQueued,
@@ -147,22 +181,54 @@ func (s *Server) AdminStats(c *gin.Context) {
 func (s *Server) AdminTrend(c *gin.Context) {
 	now := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	out := make([]gin.H, 0, 7)
-	for i := 6; i >= 0; i-- {
-		start := today.AddDate(0, 0, -i)
+	weekStart := today.AddDate(0, 0, -6)
+	weekEnd := today.AddDate(0, 0, 1)
+
+	days := make([]time.Time, 7)
+	rechargeExprs := make([]string, 7)
+	consumedExprs := make([]string, 7)
+	rechargeArgs := make([]interface{}, 0, 14)
+	consumedArgs := make([]interface{}, 0, 14)
+	for idx := 0; idx < 7; idx++ {
+		start := today.AddDate(0, 0, idx-6)
 		end := start.AddDate(0, 0, 1)
-		var recharge, consumed int64
-		if err := s.DB.WithContext(c.Request.Context()).Model(&models.PaymentOrder{}).Where("status = ? AND paid_at >= ? AND paid_at < ?", "paid", start, end).Select("COALESCE(SUM(amount_cents),0)").Scan(&recharge).Error; err != nil {
-			FailWithError(c, http.StatusServiceUnavailable, "充值趋势加载失败", err)
-			return
-		}
-		if err := s.DB.WithContext(c.Request.Context()).Model(&models.CreditTransaction{}).Where("created_at >= ? AND created_at < ? AND delta_consumed > 0", start, end).Select("COALESCE(SUM(delta_consumed),0)").Scan(&consumed).Error; err != nil {
-			FailWithError(c, http.StatusServiceUnavailable, "积分消耗趋势加载失败", err)
-			return
-		}
+		days[idx] = start
+		rechargeExprs[idx] = fmt.Sprintf("COALESCE(SUM(CASE WHEN paid_at >= ? AND paid_at < ? THEN amount_cents ELSE 0 END), 0) AS d%d", idx)
+		rechargeArgs = append(rechargeArgs, start, end)
+		consumedExprs[idx] = fmt.Sprintf("COALESCE(SUM(CASE WHEN created_at >= ? AND created_at < ? THEN delta_consumed ELSE 0 END), 0) AS d%d", idx)
+		consumedArgs = append(consumedArgs, start, end)
+	}
+	type weekRow struct {
+		D0 int64 `gorm:"column:d0"`
+		D1 int64 `gorm:"column:d1"`
+		D2 int64 `gorm:"column:d2"`
+		D3 int64 `gorm:"column:d3"`
+		D4 int64 `gorm:"column:d4"`
+		D5 int64 `gorm:"column:d5"`
+		D6 int64 `gorm:"column:d6"`
+	}
+	var rechargeRow, consumedRow weekRow
+	if err := s.DB.WithContext(c.Request.Context()).Model(&models.PaymentOrder{}).
+		Where("status = ? AND paid_at >= ? AND paid_at < ?", "paid", weekStart, weekEnd).
+		Select(strings.Join(rechargeExprs, ", "), rechargeArgs...).
+		Scan(&rechargeRow).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "充值趋势加载失败", err)
+		return
+	}
+	if err := s.DB.WithContext(c.Request.Context()).Model(&models.CreditTransaction{}).
+		Where("created_at >= ? AND created_at < ? AND delta_consumed > 0", weekStart, weekEnd).
+		Select(strings.Join(consumedExprs, ", "), consumedArgs...).
+		Scan(&consumedRow).Error; err != nil {
+		FailWithError(c, http.StatusServiceUnavailable, "积分消耗趋势加载失败", err)
+		return
+	}
+	recharges := [7]int64{rechargeRow.D0, rechargeRow.D1, rechargeRow.D2, rechargeRow.D3, rechargeRow.D4, rechargeRow.D5, rechargeRow.D6}
+	consumeds := [7]int64{consumedRow.D0, consumedRow.D1, consumedRow.D2, consumedRow.D3, consumedRow.D4, consumedRow.D5, consumedRow.D6}
+	out := make([]gin.H, 0, 7)
+	for idx, start := range days {
 		out = append(out, gin.H{
 			"date": start.Format("2006-01-02"), "label": start.Format("01-02"),
-			"rechargeCents": recharge, "consumedCredits": consumed,
+			"rechargeCents": recharges[idx], "consumedCredits": consumeds[idx],
 		})
 	}
 	OK(c, out)
@@ -331,7 +397,9 @@ func (s *Server) AdminUpdateUser(c *gin.Context) {
 	if req.Status == "active" || req.Status == "disabled" {
 		updates["status"] = req.Status
 	}
-	if req.Status == "active" || req.Status == "disabled" {
+	statusChanged := (req.Status == "active" || req.Status == "disabled") && req.Status != u.Status
+	roleChanged := (req.Role == "admin" || req.Role == "user") && req.Role != u.Role
+	if statusChanged || roleChanged {
 		updates["token_version"] = gorm.Expr("token_version + 1")
 	}
 	if len(updates) > 0 {
@@ -744,6 +812,7 @@ func (s *Server) AdminUpdateSettings(c *gin.Context) {
 		}
 		return
 	}
+	s.invalidateSettingsCache()
 	OK(c, gin.H{"saved": true})
 }
 
@@ -1105,6 +1174,7 @@ func (s *Server) AdminUpdateStorage(c *gin.Context) {
 		FailWithError(c, 500, "存储配置保存失败", err)
 		return
 	}
+	s.invalidateStorageCache()
 	OK(c, gin.H{"saved": true})
 }
 
@@ -1394,6 +1464,7 @@ func (s *Server) AdminCancelJob(c *gin.Context) {
 		}
 		return
 	}
+	s.cancelRunningStudioJob(job.ID)
 	OK(c, gin.H{"cancelled": true})
 }
 

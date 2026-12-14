@@ -27,8 +27,19 @@ func (s *Server) ListAssets(c *gin.Context) {
 	if kw := strings.TrimSpace(c.Query("q")); kw != "" {
 		q = q.Where("name LIKE ?", "%"+kw+"%")
 	}
+	limit := 300
+	if rawLimit, err := strconv.Atoi(strings.TrimSpace(c.Query("limit"))); err == nil && rawLimit > 0 {
+		if rawLimit > 300 {
+			rawLimit = 300
+		}
+		limit = rawLimit
+	}
+	offset := 0
+	if rawOffset, err := strconv.Atoi(strings.TrimSpace(c.Query("offset"))); err == nil && rawOffset > 0 {
+		offset = rawOffset
+	}
 	var list []models.Asset
-	if err := q.Order("id desc").Limit(300).Find(&list).Error; err != nil {
+	if err := q.Order("id desc").Offset(offset).Limit(limit).Find(&list).Error; err != nil {
 		FailWithError(c, 500, "资产列表加载失败", err)
 		return
 	}
@@ -164,10 +175,22 @@ func (s *Server) DownloadAssetsZip(c *gin.Context) {
 	}
 	parts := strings.Split(raw, ",")
 	ids := make([]uint, 0, len(parts))
+	seenIDs := make(map[uint]bool, len(parts))
 	for _, p := range parts {
-		if n, err := strconv.Atoi(strings.TrimSpace(p)); err == nil && n > 0 {
+		if n, err := strconv.Atoi(strings.TrimSpace(p)); err == nil && n > 0 && !seenIDs[uint(n)] {
+			seenIDs[uint(n)] = true
 			ids = append(ids, uint(n))
 		}
+	}
+	const maxZipAssets = 50
+	const maxZipTotalBytes int64 = 500 << 20
+	if len(ids) == 0 {
+		Fail(c, 400, "请选择需要打包的资产")
+		return
+	}
+	if len(ids) > maxZipAssets {
+		Fail(c, 400, fmt.Sprintf("单次最多打包下载 %d 个资产，请分批选择", maxZipAssets))
+		return
 	}
 	var list []models.Asset
 	if err := s.DB.Where("owner_user_id = ? AND id IN ?", u.ID, ids).Find(&list).Error; err != nil {
@@ -189,6 +212,8 @@ func (s *Server) DownloadAssetsZip(c *gin.Context) {
 		_ = os.Remove(tempName)
 	}()
 	zw := zip.NewWriter(temp)
+	usedNames := make(map[string]int, len(list))
+	var totalWritten int64
 	for _, a := range list {
 		if a.ObjectKey == "" {
 			continue
@@ -199,9 +224,12 @@ func (s *Server) DownloadAssetsZip(c *gin.Context) {
 			FailWithError(c, 502, fmt.Sprintf("打包资产「%s」失败", a.Name), err)
 			return
 		}
-		w, err := zw.Create(filepath.Base(a.Name))
+		entryName := uniqueZipEntryName(filepath.Base(a.Name), usedNames)
+		w, err := zw.Create(entryName)
+		var written int64
 		if err == nil {
-			_, err = io.Copy(w, f)
+			remaining := maxZipTotalBytes - totalWritten + 1
+			written, err = io.Copy(w, io.LimitReader(f, remaining))
 		}
 		closeErr := f.Close()
 		if err == nil {
@@ -210,6 +238,12 @@ func (s *Server) DownloadAssetsZip(c *gin.Context) {
 		if err != nil {
 			_ = zw.Close()
 			FailWithError(c, 502, fmt.Sprintf("写入资产「%s」失败", a.Name), err)
+			return
+		}
+		totalWritten += written
+		if totalWritten > maxZipTotalBytes {
+			_ = zw.Close()
+			Fail(c, 400, "打包总大小超过 500 MB 上限，请减少选择数量或单独下载视频")
 			return
 		}
 	}
@@ -226,6 +260,22 @@ func (s *Server) DownloadAssetsZip(c *gin.Context) {
 	if _, err := io.Copy(c.Writer, temp); err != nil {
 		_ = c.Error(err)
 	}
+}
+
+func uniqueZipEntryName(base string, used map[string]int) string {
+	base = strings.TrimSpace(base)
+	if base == "" || base == "." || base == string(filepath.Separator) {
+		base = "asset"
+	}
+	lower := strings.ToLower(base)
+	count := used[lower]
+	used[lower] = count + 1
+	if count == 0 {
+		return base
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	return fmt.Sprintf("%s (%d)%s", stem, count+1, ext)
 }
 
 func detectKind(contentType, name string) string {

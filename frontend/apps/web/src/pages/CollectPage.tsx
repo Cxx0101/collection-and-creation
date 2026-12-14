@@ -93,6 +93,7 @@ export default function CollectPage() {
   const [newKeyword, setNewKeyword] = useState('')
   const [deleteBatchOpen, setDeleteBatchOpen] = useState(false)
   const [deleteItem, setDeleteItem] = useState<CollectionItem | null>(null)
+  const [visibleCount, setVisibleCount] = useState(30)
   const [deleting, setDeleting] = useState(false)
 
   const hasActiveBatches = batches.some((batch) => ['queued', 'running'].includes(batch.status))
@@ -150,11 +151,48 @@ export default function CollectPage() {
 
   useEffect(() => {
     if (!hasActiveBatches) return
-    const timer = window.setInterval(() => {
-      void load().then(() => refreshUser())
-    }, 4000)
-    return () => window.clearInterval(timer)
-  }, [hasActiveBatches, load, refreshUser])
+    let stopped = false
+    let timer = 0
+    let controller: AbortController | null = null
+    const poll = async () => {
+      if (stopped) return
+      if (document.visibilityState !== 'visible') {
+        timer = window.setTimeout(() => void poll(), 4000)
+        return
+      }
+      controller?.abort()
+      controller = new AbortController()
+      try {
+        const nextBatches = await api<CollectionBatch[]>('/collection/batches', { signal: controller.signal })
+        if (stopped || controller.signal.aborted) return
+        setBatches(nextBatches)
+        const stillActive = nextBatches.some((batch) => batch.status === 'queued' || batch.status === 'running')
+        if (!stillActive) {
+          const nextItems = await api<CollectionItem[]>('/collection/items', { signal: controller.signal })
+          if (!stopped && !controller.signal.aborted) setItems(nextItems)
+          void refreshUser()
+          return
+        }
+      } catch {
+        if (stopped || controller.signal.aborted) return
+      }
+      if (!stopped) timer = window.setTimeout(() => void poll(), 4000)
+    }
+    timer = window.setTimeout(() => void poll(), 4000)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !stopped) {
+        window.clearTimeout(timer)
+        void poll()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+      controller?.abort()
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [hasActiveBatches, refreshUser])
 
   useEffect(() => {
     if (batchFilter === 'all' || batchFilter === linkedBatch || !batches.length) return
@@ -171,6 +209,12 @@ export default function CollectPage() {
     if (sort === 'score') return [...list].sort((a, b) => b.heat - a.heat)
     return [...list].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))
   }, [batchFilter, selectedItems, items, platformFilter, sort])
+
+  useEffect(() => {
+    setVisibleCount(30)
+  }, [batchFilter, platformFilter, sort])
+
+  const visibleItems = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount])
 
   const submit = async () => {
     if (busy) return
@@ -489,50 +533,59 @@ export default function CollectPage() {
         </EmptyState>
       ) : null}
       {filtered.length ? (
-        <div className="grid-5">
-          {filtered.map((item) => {
-            const platformLabel = platforms.find((row) => row.id === item.platform)?.label || item.platform
-            const source = cloneSource(item)
-            const itemMode = source.mode
-            return (
-              <article className="aligned-card media-list-card" key={item.id}>
-                <div className="art-thumb collect-art-thumb">
-                  <Artwork
-                    seed={item.seed}
-                    label={item.author ? `@${item.author.replace(/^@/, '')}` : '@热门创作者'}
-                    sublabel={`${platformLabel} · ${itemMode === 'photo' ? '图文笔记' : `${item.duration || 15}s 视频`}`}
-                    url={item.coverUrl}
-                  />
-                  <div className="thumb-overlay-top">
-                    <span className="thumb-pill">{platformLabel}</span>
-                    <span className="thumb-pill score tabular">热度 {item.heat}</span>
+        <>
+          <div className="grid-5">
+            {visibleItems.map((item) => {
+              const platformLabel = platforms.find((row) => row.id === item.platform)?.label || item.platform
+              const source = cloneSource(item)
+              const itemMode = source.mode
+              return (
+                <article className="aligned-card media-list-card" key={item.id}>
+                  <div className="art-thumb collect-art-thumb">
+                    <Artwork
+                      seed={item.seed}
+                      label={item.author ? `@${item.author.replace(/^@/, '')}` : '@热门创作者'}
+                      sublabel={`${platformLabel} · ${itemMode === 'photo' ? '图文笔记' : `${item.duration || 15}s 视频`}`}
+                      url={item.coverUrl}
+                    />
+                    <div className="thumb-overlay-top">
+                      <span className="thumb-pill">{platformLabel}</span>
+                      <span className="thumb-pill score tabular">热度 {item.heat}</span>
+                    </div>
                   </div>
-                </div>
-                <div className="card-body-flex">
-                  <h3 className="media-card-title" title={item.title}>{item.title}</h3>
-                  <CollectionMetrics raw={item.metrics} />
-                </div>
-                <div className="card-footer-stick">
-                  <div className="collection-card-actions">
-                    <button type="button" className="btn btn-outline btn-sm" onClick={() => setDetail(item)}>
-                      详情
-                    </button>
-                    <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setDeleteItem(item)}>
-                      删除
+                  <div className="card-body-flex">
+                    <h3 className="media-card-title" title={item.title}>{item.title}</h3>
+                    <CollectionMetrics raw={item.metrics} />
+                  </div>
+                  <div className="card-footer-stick">
+                    <div className="collection-card-actions">
+                      <button type="button" className="btn btn-outline btn-sm" onClick={() => setDetail(item)}>
+                        详情
+                      </button>
+                      <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setDeleteItem(item)}>
+                        删除
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-accent btn-sm"
+                      onClick={() => navigate('/clone', { state: source })}
+                    >
+                      {itemMode === 'photo' ? '图文复刻' : '视频复刻'}
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-accent btn-sm"
-                    onClick={() => navigate('/clone', { state: source })}
-                  >
-                    {itemMode === 'photo' ? '图文复刻' : '视频复刻'}
-                  </button>
-                </div>
-              </article>
-            )
-          })}
-        </div>
+                </article>
+              )
+            })}
+          </div>
+          {filtered.length > visibleCount ? (
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 16 }}>
+              <button type="button" className="btn btn-outline" onClick={() => setVisibleCount((current) => current + 30)}>
+                加载更多（已显示 {visibleItems.length} / {filtered.length}）
+              </button>
+            </div>
+          ) : null}
+        </>
       ) : batchItemsError ? null : (
         <EmptyState>{!loaded
           ? '正在读取采集任务…'

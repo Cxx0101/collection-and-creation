@@ -166,9 +166,34 @@ export default function WorkflowPanel({ onPreviewAsset }: { onPreviewAsset: (ass
   }, [load])
 
   useEffect(() => {
-    if (loading) return
-    const timer = window.setInterval(() => void load(), running ? 4000 : 20000)
-    return () => window.clearInterval(timer)
+    if (loading || !running) return
+    let stopped = false
+    let timer = 0
+    const poll = () => {
+      if (stopped) return
+      if (document.visibilityState === 'visible') {
+        void load().finally(() => {
+          if (!stopped) timer = window.setTimeout(poll, 4000)
+        })
+      } else {
+        timer = window.setTimeout(poll, 4000)
+      }
+    }
+    timer = window.setTimeout(poll, 4000)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !stopped) {
+        window.clearTimeout(timer)
+        void load().finally(() => {
+          if (!stopped) timer = window.setTimeout(poll, 4000)
+        })
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [loading, running, load])
 
   const wasRunning = useRef(false)

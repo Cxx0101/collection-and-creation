@@ -410,9 +410,17 @@ function InpaintCanvas({ erase, src, initialMask, onDirty, onComplete }: { erase
   const [redoStrokes, setRedoStrokes] = useState<BrushStroke[]>([])
   const [brushSize, setBrushSize] = useState(DEFAULT_BRUSH_SIZE)
   const [brushMode, setBrushMode] = useState<'brush' | 'eraser'>('brush')
-  const [cursor, setCursor] = useState({ x: 0, y: 0, visible: false })
+  const cursorRef = useRef<HTMLSpanElement>(null)
   const stageAreaRef = useRef<HTMLDivElement>(null)
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 })
+
+  const updateCursorDOM = (x: number, y: number, visible: boolean) => {
+    const el = cursorRef.current
+    if (!el) return
+    el.style.left = `${x}px`
+    el.style.top = `${y}px`
+    el.style.opacity = visible ? '1' : '0'
+  }
 
   const canvasWidth = natural ? natural.width : 1000
   const canvasHeight = natural ? natural.height : Math.max(200, Math.round(1000 / aspect))
@@ -525,11 +533,14 @@ function InpaintCanvas({ erase, src, initialMask, onDirty, onComplete }: { erase
     image.src = initialMask
   }, [natural, initialMask])
 
+  const finishRef = useRef<() => void>(() => undefined)
+  finishRef.current = finish
+
   useEffect(() => {
-    const handler = () => finish()
+    const handler = () => finishRef.current()
     window.addEventListener('studio-inpaint-finish', handler)
     return () => window.removeEventListener('studio-inpaint-finish', handler)
-  })
+  }, [])
 
   useLayoutEffect(() => {
     const area = stageAreaRef.current
@@ -586,32 +597,42 @@ function InpaintCanvas({ erase, src, initialMask, onDirty, onComplete }: { erase
     redraw([])
   }
 
+  const undoRef = useRef<() => void>(() => undefined)
+  const redoRef = useRef<() => void>(() => undefined)
+  undoRef.current = undo
+  redoRef.current = redo
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey)) return
       const key = event.key.toLowerCase()
       if (key === 'z' && !event.shiftKey) {
         event.preventDefault()
-        undo()
+        undoRef.current()
       } else if ((key === 'z' && event.shiftKey) || key === 'y') {
         event.preventDefault()
-        redo()
+        redoRef.current()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const pointFromRect = (clientX: number, clientY: number, canvas: HTMLCanvasElement, rect: DOMRect) => ({
+    x: (clientX - rect.left) * (canvas.width / Math.max(1, rect.width)),
+    y: (clientY - rect.top) * (canvas.height / Math.max(1, rect.height)),
   })
 
-  const pointFromClient = (clientX: number, clientY: number) => {
-    const canvas = canvasRef.current!
-    const rect = canvas.getBoundingClientRect()
-    return {
-      x: (clientX - rect.left) * (canvas.width / rect.width),
-      y: (clientY - rect.top) * (canvas.height / rect.height),
-    }
+  const drawSegment = (ctx: CanvasRenderingContext2D, stroke: BrushStroke, from: { x: number; y: number }, to: { x: number; y: number }) => {
+    applyStrokeStyle(ctx, stroke)
+    ctx.beginPath()
+    ctx.moveTo(from.x, from.y)
+    ctx.lineTo(to.x, to.y)
+    ctx.stroke()
+    ctx.globalCompositeOperation = 'source-over'
   }
 
-  const beginStroke = (event: React.PointerEvent<HTMLCanvasElement>) => {
+  const beginStroke = (event: React.PointerEvent<HTMLCanvasElement>, rect: DOMRect) => {
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
@@ -621,17 +642,18 @@ function InpaintCanvas({ erase, src, initialMask, onDirty, onComplete }: { erase
     dirtyRef.current = true
     onDirty()
     setExportError('')
+    const startPoint = pointFromRect(event.clientX, event.clientY, canvas, rect)
     const stroke: BrushStroke = {
-      points: [pointFromClient(event.clientX, event.clientY)],
+      points: [startPoint],
       size: brushWidth(canvas),
       mode: brushMode,
     }
     activeStrokeRef.current = stroke
-    redraw(strokes, stroke)
+    drawStroke(ctx, stroke)
     setRedoStrokes([])
   }
 
-  const extendStroke = (event: React.PointerEvent<HTMLCanvasElement>) => {
+  const extendStroke = (event: React.PointerEvent<HTMLCanvasElement>, rect: DOMRect) => {
     if (!drawingRef.current) return
     const stroke = activeStrokeRef.current
     const canvas = canvasRef.current
@@ -640,15 +662,13 @@ function InpaintCanvas({ erase, src, initialMask, onDirty, onComplete }: { erase
     const native = event.nativeEvent as PointerEvent
     const samples = native.getCoalescedEvents?.() || []
     const points = samples.length ? samples : [native]
-    let changed = false
     for (const sample of points) {
-      const pos = pointFromClient(sample.clientX, sample.clientY)
+      const pos = pointFromRect(sample.clientX, sample.clientY, canvas, rect)
       const prev = stroke.points[stroke.points.length - 1]
       if (Math.hypot(pos.x - prev.x, pos.y - prev.y) < 0.8) continue
       stroke.points.push(pos)
-      changed = true
+      drawSegment(ctx, stroke, prev, pos)
     }
-    if (changed) redraw(strokes, stroke)
   }
 
   const endStroke = () => {
@@ -745,30 +765,32 @@ function InpaintCanvas({ erase, src, initialMask, onDirty, onComplete }: { erase
             className="inpaint-stage-canvas"
             aria-label={erase ? '局部消除涂抹画布' : '局部重绘涂抹画布'}
             onPointerDown={(event) => {
-              setCursor({ x: event.clientX - event.currentTarget.getBoundingClientRect().left, y: event.clientY - event.currentTarget.getBoundingClientRect().top, visible: true })
-              beginStroke(event)
+              const rect = event.currentTarget.getBoundingClientRect()
+              updateCursorDOM(event.clientX - rect.left, event.clientY - rect.top, true)
+              beginStroke(event, rect)
             }}
             onPointerMove={(event) => {
               const rect = event.currentTarget.getBoundingClientRect()
-              setCursor({ x: event.clientX - rect.left, y: event.clientY - rect.top, visible: true })
-              extendStroke(event)
+              updateCursorDOM(event.clientX - rect.left, event.clientY - rect.top, true)
+              extendStroke(event, rect)
             }}
             onPointerUp={endStroke}
             onPointerCancel={endStroke}
             onPointerLeave={() => {
               if (drawingRef.current) endStroke()
-              setCursor((current) => ({ ...current, visible: false }))
+              updateCursorDOM(0, 0, false)
             }}
           />
           <span
+            ref={cursorRef}
             className={`inpaint-brush-cursor ${brushMode === 'eraser' ? 'is-eraser' : ''}`}
             aria-hidden="true"
             style={{
-              left: cursor.x,
-              top: cursor.y,
+              left: 0,
+              top: 0,
               width: brushSize,
               height: brushSize,
-              opacity: cursor.visible ? 1 : 0,
+              opacity: 0,
             }}
           />
         </div>
@@ -928,7 +950,7 @@ export default function StudioPage() {
   const isErase = toolId === 'image_erase'
   const currentProvider = currentModel?.provider || ''
   const currentModelId = currentModel?.modelId || ''
-  const videoCap = videoCapability(currentProvider, currentModelId)
+  const videoCap = useMemo(() => videoCapability(currentProvider, currentModelId), [currentProvider, currentModelId])
   const imageMax = imageMaxCount(currentProvider, currentSlots.length)
   const imageDimError = imageDimensionError(imageWidth, imageHeight, currentProvider, currentModelId)
   const pickerMaxImages =
@@ -1088,7 +1110,7 @@ export default function StudioPage() {
         api<ModelCatalog>('/models/catalog'),
         api<Asset[]>('/assets'),
         api<Product[]>('/products'),
-        api<Skill[]>('/skills'),
+        SHOW_SKILLS ? api<Skill[]>('/skills') : Promise.resolve<Skill[]>([]),
       ])
       setCatalog(modelCatalog)
       setAssets(assetList)
@@ -1278,7 +1300,9 @@ export default function StudioPage() {
     toast('已清空当前参考内容')
   }
 
+  const uploadingRef = useRef(false)
   const uploadFile = async (file: File) => {
+    if (uploadingRef.current) return
     if (file.type.startsWith('image/') && file.size > MAX_IMAGE_BYTES) {
       toast('图片大小不能超过 20MB', 'error')
       return
@@ -1286,6 +1310,7 @@ export default function StudioPage() {
     const form = new FormData()
     form.append('file', file)
     form.append('name', file.name)
+    uploadingRef.current = true
     try {
       const asset = await api<Asset>('/assets/upload', { method: 'POST', body: form })
       setAssets((current) => [asset, ...current])
@@ -1294,6 +1319,8 @@ export default function StudioPage() {
       toast('文件已上传至对象存储', 'success')
     } catch (e) {
       toast(e instanceof Error ? e.message : '上传失败', 'error')
+    } finally {
+      uploadingRef.current = false
     }
   }
 
@@ -1409,8 +1436,12 @@ export default function StudioPage() {
   }
 
   const primary = async () => {
+    if (busy) return
     const prompt = prompts[toolId] || ''
     const promptOptional = isComparisonTool || toolId === 'image_erase'
+    if (toolId === 'image' && imageDimError) {
+      return toast(imageDimError, 'error')
+    }
     if (isInpaint && !currentSlots[0]?.url) {
       return toast('请先上传或选择一张原图', 'error')
     }
@@ -1468,7 +1499,7 @@ export default function StudioPage() {
           maskDataUrl: isInpaint ? inpaintMask : undefined,
         },
       })
-      await Promise.all([refreshUser(), loadData()])
+      await refreshUser()
       setNotice({
         title: `${data.job.toolName}任务已提交`,
         detail: `任务 #${data.job.id} 正在后台生成，完成后产物会自动存入个人资产库；${estimated > 0 ? `预冻结 ${estimated} 积分` : '使用自有模型 0 积分'}。`,

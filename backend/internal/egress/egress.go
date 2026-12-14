@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -27,7 +28,12 @@ var blockedNetworks = func() []*net.IPNet {
 }()
 
 func production() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "production")
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV"))) {
+	case "production", "prod", "release":
+		return true
+	default:
+		return false
+	}
 }
 
 func ValidateURL(raw string) error {
@@ -146,10 +152,36 @@ func newTransport(protected bool) *http.Transport {
 		Proxy:               proxy,
 		DialContext:         dialer.DialContext,
 		ForceAttemptHTTP2:   true,
-		MaxIdleConns:        20,
-		IdleConnTimeout:     30 * time.Second,
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 20,
+		IdleConnTimeout:     60 * time.Second,
 		TLSHandshakeTimeout: 10 * time.Second,
 	}
+}
+
+var (
+	proxyTransportMu    sync.Mutex
+	proxyTransportCache = map[string]*http.Transport{}
+)
+
+func cachedProxyTransport(proxy *url.URL, protected bool) *http.Transport {
+	key := fmt.Sprintf("%t|%s", protected, proxy.String())
+	proxyTransportMu.Lock()
+	defer proxyTransportMu.Unlock()
+	if existing, ok := proxyTransportCache[key]; ok {
+		return existing
+	}
+	if len(proxyTransportCache) >= 32 {
+		for oldKey, oldTransport := range proxyTransportCache {
+			oldTransport.CloseIdleConnections()
+			delete(proxyTransportCache, oldKey)
+			break
+		}
+	}
+	transport := newTransport(protected)
+	transport.Proxy = http.ProxyURL(proxy)
+	proxyTransportCache[key] = transport
+	return transport
 }
 
 type restrictedTransport struct {
@@ -181,8 +213,7 @@ func ClientWithProxy(timeout time.Duration, proxyURL string) (*http.Client, erro
 		return nil, errors.New("请填写有效的代理地址")
 	}
 	protected := production()
-	transport := newTransport(protected)
-	transport.Proxy = http.ProxyURL(proxy)
+	transport := cachedProxyTransport(proxy, protected)
 	var roundTripper http.RoundTripper = transport
 	if protected {
 		roundTripper = restrictedTransport{transport}

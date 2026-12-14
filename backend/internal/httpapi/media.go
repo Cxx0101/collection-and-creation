@@ -27,30 +27,84 @@ import (
 	"sparkstudio/backend/internal/storage"
 )
 
+const storageCacheTTL = 30 * time.Second
+
+func (s *Server) activeStorageConfig() (*models.StorageConfig, error) {
+	now := time.Now()
+	s.storageMu.RLock()
+	if s.storageCfgLoaded && now.Before(s.storageExpires) {
+		cfg := s.storageCfg
+		s.storageMu.RUnlock()
+		return cfg, nil
+	}
+	s.storageMu.RUnlock()
+
+	var cfg models.StorageConfig
+	err := s.DB.Where("enabled = ?", true).Order("id desc").First(&cfg).Error
+	var found *models.StorageConfig
+	if err == nil {
+		copyCfg := cfg
+		found = &copyCfg
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
+	s.storageMu.Lock()
+	s.storageCfg = found
+	s.storageCfgLoaded = true
+	s.storageEngines = make(map[string]storage.Engine)
+	s.storageExpires = time.Now().Add(storageCacheTTL)
+	s.storageMu.Unlock()
+	return found, nil
+}
+
 func (s *Server) storageEngine() (storage.Engine, error) {
 	return s.storageEngineWithLocalDir(s.UploadDir)
 }
 
 func (s *Server) storageEngineWithLocalDir(localDir string) (storage.Engine, error) {
-	var cfg models.StorageConfig
-	err := s.DB.Where("enabled = ?", true).Order("id desc").First(&cfg).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return storage.New(storage.Config{
+	cfg, err := s.activeStorageConfig()
+	if err != nil {
+		return nil, err
+	}
+	cacheKey := localDir
+	s.storageMu.RLock()
+	if s.storageCfgLoaded && time.Now().Before(s.storageExpires) && s.storageEngines != nil {
+		if engine, ok := s.storageEngines[cacheKey]; ok {
+			s.storageMu.RUnlock()
+			return engine, nil
+		}
+	}
+	s.storageMu.RUnlock()
+
+	var engine storage.Engine
+	if cfg == nil {
+		engine, err = storage.New(storage.Config{
 			Provider: "local", LocalDir: localDir, LocalBaseURL: s.PublicURL,
+		})
+	} else {
+		secret := decryptSecret(cfg.SecretKey)
+		if cfg.Provider == "" || cfg.Endpoint == "" || cfg.Bucket == "" || cfg.AccessKey == "" || secret == "" {
+			return nil, errors.New("当前启用的对象存储配置不完整，请到后台补齐 AccessKey / SecretKey / Bucket")
+		}
+		engine, err = storage.New(storage.Config{
+			Provider: cfg.Provider, Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
+			AccessKey: cfg.AccessKey, SecretKey: secret, PublicBaseURL: cfg.PublicBaseURL,
+			LocalDir: localDir, LocalBaseURL: s.PublicURL,
 		})
 	}
 	if err != nil {
 		return nil, err
 	}
-	secret := decryptSecret(cfg.SecretKey)
-	if cfg.Provider == "" || cfg.Endpoint == "" || cfg.Bucket == "" || cfg.AccessKey == "" || secret == "" {
-		return nil, errors.New("当前启用的对象存储配置不完整，请到后台补齐 AccessKey / SecretKey / Bucket")
+	s.storageMu.Lock()
+	if s.storageCfgLoaded && time.Now().Before(s.storageExpires) {
+		if s.storageEngines == nil {
+			s.storageEngines = make(map[string]storage.Engine)
+		}
+		s.storageEngines[cacheKey] = engine
 	}
-	return storage.New(storage.Config{
-		Provider: cfg.Provider, Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
-		AccessKey: cfg.AccessKey, SecretKey: secret, PublicBaseURL: cfg.PublicBaseURL,
-		LocalDir: localDir, LocalBaseURL: s.PublicURL,
-	})
+	s.storageMu.Unlock()
+	return engine, nil
 }
 
 func (s *Server) putObject(ctx context.Context, key string, reader io.Reader, size int64, contentType string) error {
@@ -85,9 +139,7 @@ func (s *Server) objectURL(key string) string {
 	if key == "" {
 		return ""
 	}
-	var cfg models.StorageConfig
-	err := s.DB.Where("enabled = ?", true).Order("id desc").First(&cfg).Error
-	if err == nil {
+	if cfg, err := s.activeStorageConfig(); err == nil && cfg != nil {
 		provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 		if provider == "" || provider == "local" {
 			return strings.TrimRight(s.PublicURL, "/") + "/uploads/" + key
@@ -178,12 +230,6 @@ func (s *Server) MediaFile(c *gin.Context) {
 		FailWithError(c, http.StatusServiceUnavailable, "对象存储暂不可用", err)
 		return
 	}
-	reader, err := engine.Open(ctx, key)
-	if err != nil {
-		FailWithError(c, http.StatusNotFound, "文件不存在或对象存储不可用", err)
-		return
-	}
-	defer reader.Close()
 	contentType := mime.TypeByExtension(path.Ext(key))
 	if contentType == "" {
 		contentType = "application/octet-stream"
@@ -192,6 +238,19 @@ func (s *Server) MediaFile(c *gin.Context) {
 	if c.Query("download") == "1" {
 		disposition = "attachment"
 	}
+	if engine.Provider() != "local" && c.GetHeader("Range") != "" && disposition == "inline" && strings.HasPrefix(contentType, "video/") {
+		if signed, signErr := engine.SignedURL(ctx, key, 5*time.Minute); signErr == nil {
+			c.Header("Cache-Control", "private, no-store")
+			c.Redirect(http.StatusTemporaryRedirect, signed)
+			return
+		}
+	}
+	reader, err := engine.Open(ctx, key)
+	if err != nil {
+		FailWithError(c, http.StatusNotFound, "文件不存在或对象存储不可用", err)
+		return
+	}
+	defer reader.Close()
 	c.Header("Content-Type", contentType)
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Disposition", fmt.Sprintf(`%s; filename*=UTF-8''%s`, disposition, url.PathEscape(filepath.Base(key))))
@@ -199,13 +258,6 @@ func (s *Server) MediaFile(c *gin.Context) {
 	if content, ok := reader.(io.ReadSeeker); ok {
 		http.ServeContent(c.Writer, c.Request, path.Base(key), time.Time{}, content)
 		return
-	}
-	if c.GetHeader("Range") != "" && disposition == "inline" && strings.HasPrefix(contentType, "video/") {
-		if signed, err := engine.SignedURL(ctx, key, 5*time.Minute); err == nil {
-			c.Header("Cache-Control", "private, no-store")
-			c.Redirect(http.StatusTemporaryRedirect, signed)
-			return
-		}
 	}
 	if _, err := io.Copy(c.Writer, reader); err != nil && !errors.Is(err, context.Canceled) {
 		_ = c.Error(err)

@@ -189,18 +189,21 @@ export default function JobsPage() {
   const [videoAsset, setVideoAsset] = useState<JobOutputAsset | null>(null)
   const outputRequest = useRef(0)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
     try {
       const query = status === 'all' ? '' : `?status=${status}`
-      const data = await api<JobRow[]>(`/admin/jobs${query}`)
-      setJobs(data)
+      const data = await api<JobRow[]>(`/admin/jobs${query}`, signal ? { signal } : undefined)
+      if (!signal?.aborted) setJobs(data)
     } catch (error) {
+      if (signal?.aborted) return
       toast(error instanceof Error ? error.message : '任务列表加载失败', 'error')
     }
   }, [status, toast])
 
   useEffect(() => {
-    void load()
+    const controller = new AbortController()
+    void load(controller.signal)
+    return () => controller.abort()
   }, [load])
 
   const cancel = async (row: JobRow) => {

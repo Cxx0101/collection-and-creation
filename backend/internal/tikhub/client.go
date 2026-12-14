@@ -36,9 +36,10 @@ type Item struct {
 	Title       string
 	Description string
 	Author      string
-	URL         string
-	CoverURL    string
-	MediaURL    string
+	URL            string
+	CoverURL       string
+	CoverObjectKey string
+	MediaURL       string
 	ContentType string
 	Duration    int
 	PublishedAt *time.Time
@@ -106,7 +107,10 @@ func (c *Client) Test(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 	if resp.StatusCode >= 500 {
 		return fmt.Errorf("TikHub 网关返回 HTTP %d", resp.StatusCode)
 	}
@@ -351,6 +355,11 @@ func (c *Client) searchDouyinV5(
 			},
 		)
 		if err != nil {
+			if len(seen) > 0 {
+				result.Items = itemsFromSeen(seen, c.heatWeights, limit)
+				result.Note = fmt.Sprintf("已采集 %d 条后中断：%v", len(result.Items), err)
+				return result, nil
+			}
 			return result, err
 		}
 		result.PagesFetched++
@@ -387,6 +396,11 @@ func (c *Client) searchDouyinV4(
 			map[string]interface{}{"keyword": keyword, "cursor": cursor},
 		)
 		if err != nil {
+			if len(seen) > 0 {
+				result.Items = itemsFromSeen(seen, c.heatWeights, limit)
+				result.Note = fmt.Sprintf("已采集 %d 条后中断：%v", len(result.Items), err)
+				return result, nil
+			}
 			return result, err
 		}
 		result.PagesFetched++
@@ -524,10 +538,17 @@ func (c *Client) fetch(
 	if err != nil {
 		return nil, fmt.Errorf("无法连接 TikHub：%w", err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	const maxTikhubResponseBytes = 32 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTikhubResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取 TikHub 响应失败：%w", err)
+	}
+	if len(raw) > maxTikhubResponseBytes {
+		return nil, errors.New("TikHub 返回体超过 32MB 限制")
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, decodeAPIError(resp.StatusCode, raw)
@@ -644,10 +665,17 @@ func (c *Client) searchPage(
 	if err != nil {
 		return nil, fmt.Errorf("无法连接 TikHub：%w", err)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	const maxTikhubResponseBytes = 32 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxTikhubResponseBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取 TikHub 响应失败：%w", err)
+	}
+	if len(raw) > maxTikhubResponseBytes {
+		return nil, errors.New("TikHub 返回体超过 32MB 限制")
 	}
 	if resp.StatusCode == http.StatusPaymentRequired {
 		return nil, errors.New("TikHub 请求被拒绝（HTTP 402，请检查账户余额或套餐）")

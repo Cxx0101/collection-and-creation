@@ -395,36 +395,39 @@ function CloneWorkbench() {
   }, [analyzing])
 
   useEffect(() => {
-    const snapshot: CloneWorkbenchSnapshot = {
-      version: 1,
-      mode,
-      step,
-      sourceUrl,
-      sourceTitleHint,
-      referenceText,
-      targetBrief,
-      photoAssetIds,
-      sourceAsset,
-      productId,
-      modelValue,
-      preserveSourceAudio,
-      generateAudio,
-      videoDuration,
-      videoRatio,
-      videoResolution,
-      photoPlatform,
-      photoCount,
-      scenes,
-      analysis,
-      draftTitle,
-      pendingAnalysis,
-      analyzeJobId,
-    }
-    try {
-      sessionStorage.setItem(cloneWorkbenchKey(user?.id), JSON.stringify(snapshot))
-    } catch {
-      // Session storage can be unavailable in private mode; parsing still works without restore.
-    }
+    const timer = window.setTimeout(() => {
+      const snapshot: CloneWorkbenchSnapshot = {
+        version: 1,
+        mode,
+        step,
+        sourceUrl,
+        sourceTitleHint,
+        referenceText,
+        targetBrief,
+        photoAssetIds,
+        sourceAsset,
+        productId,
+        modelValue,
+        preserveSourceAudio,
+        generateAudio,
+        videoDuration,
+        videoRatio,
+        videoResolution,
+        photoPlatform,
+        photoCount,
+        scenes,
+        analysis,
+        draftTitle,
+        pendingAnalysis,
+        analyzeJobId,
+      }
+      try {
+        sessionStorage.setItem(cloneWorkbenchKey(user?.id), JSON.stringify(snapshot))
+      } catch {
+        // Session storage can be unavailable in private mode; parsing still works without restore.
+      }
+    }, 400)
+    return () => window.clearTimeout(timer)
   }, [
     analysis,
     analyzeJobId,
@@ -668,22 +671,41 @@ function CloneWorkbench() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [analyzeJobId, analyzing, hasSource, ready])
 
+  const applyAnalyzeResultRef = useRef(applyAnalyzeResult)
+  const hydrateAnalyzeRequestRef = useRef(hydrateAnalyzeRequest)
+  applyAnalyzeResultRef.current = applyAnalyzeResult
+  hydrateAnalyzeRequestRef.current = hydrateAnalyzeRequest
+
   useEffect(() => {
     if (!analyzeJobId) return
     let cancelled = false
+    let hydrated = false
+    let failures = 0
     let timer = 0
+    let controller: AbortController | null = null
     setAnalyzing(true)
     setPendingAnalysis(true)
     const tick = async () => {
+      if (cancelled) return
+      if (document.visibilityState !== 'visible') {
+        timer = window.setTimeout(() => void tick(), 2000)
+        return
+      }
+      controller?.abort()
+      controller = new AbortController()
       try {
-        const data = await api<AnalyzeJobDetail>(`/studio/jobs/${analyzeJobId}`)
-        if (cancelled) return
+        const data = await api<AnalyzeJobDetail>(`/studio/jobs/${analyzeJobId}`, { signal: controller.signal })
+        if (cancelled || controller.signal.aborted) return
+        failures = 0
         const params = data.params
-        hydrateAnalyzeRequest(params)
+        if (!hydrated) {
+          hydrated = true
+          hydrateAnalyzeRequestRef.current(params)
+        }
         if (data.job.status === 'succeeded') {
           const result = params?.result
           if (result && Array.isArray(result.scenes) && result.scenes.length) {
-            applyAnalyzeResult(result, analyzeJobId, params?.product)
+            applyAnalyzeResultRef.current(result, analyzeJobId, params?.product)
             await refreshUser()
             toast('原爆款结构解析完成，请确认分镜与文案', 'success')
           } else {
@@ -705,26 +727,38 @@ function CloneWorkbench() {
         }
         timer = window.setTimeout(() => void tick(), 2000)
       } catch (error) {
-        if (cancelled) return
-        if (error instanceof ApiError && error.status === 404) {
+        if (cancelled || controller.signal.aborted) return
+        if (error instanceof ApiError && (error.status === 404 || error.status === 401)) {
           setAnalyzing(false)
           setPendingAnalysis(false)
           setAnalyzeJobId(null)
           setStep(2)
-          toast('解析任务不存在或已被删除，请重新解析', 'error')
+          if (error.status === 404) toast('解析任务不存在或已被删除，请重新解析', 'error')
           return
         }
-        timer = window.setTimeout(() => void tick(), 3000)
+        failures += 1
+        if (failures >= 10) {
+          setAnalyzing(false)
+          setPendingAnalysis(false)
+          toast('解析状态查询多次失败，请检查网络后刷新重试', 'error')
+          return
+        }
+        const delay = Math.min(15_000, 3000 * Math.pow(1.5, failures - 1))
+        timer = window.setTimeout(() => void tick(), delay)
       }
     }
     void tick()
     return () => {
       cancelled = true
+      controller?.abort()
       window.clearTimeout(timer)
     }
-  }, [analyzeJobId, applyAnalyzeResult, hydrateAnalyzeRequest, refreshUser, toast])
+  }, [analyzeJobId, refreshUser, toast])
 
+  const draftBusyRef = useRef(false)
   const saveDraft = async () => {
+    if (draftBusyRef.current) return
+    draftBusyRef.current = true
     try {
       const row = await post<CloneDraft>('/clone/drafts', {
         title: draftTitle || `${selectedProduct?.name || sourceTitle} · 复刻草稿`,
@@ -737,10 +771,14 @@ function CloneWorkbench() {
       toast('已保存至复刻草稿箱', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '草稿保存失败', 'error')
+    } finally {
+      draftBusyRef.current = false
     }
   }
 
   const removeDraft = async (draft: CloneDraft) => {
+    if (draftBusyRef.current) return
+    draftBusyRef.current = true
     try {
       await del(`/clone/drafts/${draft.id}`)
       setDrafts((current) => current.filter((row) => row.id !== draft.id))
@@ -748,6 +786,7 @@ function CloneWorkbench() {
     } catch (error) {
       toast(error instanceof Error ? error.message : '草稿删除失败', 'error')
     } finally {
+      draftBusyRef.current = false
       setDeleteDraft(null)
     }
   }

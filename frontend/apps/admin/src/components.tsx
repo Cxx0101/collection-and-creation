@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
-import { useAdmin } from './AppContext'
+import { useAdminToasts } from './AppContext'
 
 export function ToastHost() {
-  const { toasts, dismiss } = useAdmin()
+  const { toasts, dismiss } = useAdminToasts()
   return (
     <div className="toast-stack" aria-live="polite">
       {toasts.map((item) => (

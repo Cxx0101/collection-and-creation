@@ -288,6 +288,7 @@ func (s *Server) AdminUpdateBranding(c *gin.Context) {
 		FailWithError(c, http.StatusInternalServerError, "网站品牌保存失败", err)
 		return
 	}
+	s.invalidateSettingsCache()
 	if len(replacedKeys) > 0 {
 		deleteIdentityImages(ctx, engine, replacedKeys...)
 	}

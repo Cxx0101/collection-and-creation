@@ -9,6 +9,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -535,6 +536,7 @@ func (s *Server) generateCloneVideoAssets(
 	if err != nil {
 		return nil, err
 	}
+	defer os.RemoveAll(tempDir)
 	clipPaths := make([]string, 0, len(windows))
 	for index, window := range windows {
 		if err := s.ensureJobRunning(job.ID); err != nil {
@@ -585,29 +587,40 @@ func (s *Server) generateCloneVideoAssets(
 	if boolAsBool(params["preserveSourceAudio"]) {
 		if sourceKey := firstText(params["sourceVideoKey"]); sourceKey != "" {
 			sourcePath := filepath.Join(tempDir, "source-video.mp4")
-			if err := s.copyObjectToFile(ctx, sourceKey, sourcePath); err == nil {
+			if err := s.copyObjectToFile(ctx, sourceKey, sourcePath); err != nil {
+				log.Printf("clone video %d copy source audio failed: %v", job.ID, err)
+				params["audioWarning"] = "未能读取原片音频，已输出无原片伴音的成片"
+			} else {
 				muxedPath := filepath.Join(tempDir, "final-with-audio.mp4")
-				if ok, muxErr := muxCloneSourceAudio(ctx, finalPath, sourcePath, muxedPath); muxErr == nil && ok {
+				if ok, muxErr := muxCloneSourceAudio(ctx, finalPath, sourcePath, muxedPath); muxErr != nil {
+					log.Printf("clone video %d mux source audio failed: %v", job.ID, muxErr)
+					params["audioWarning"] = "合成原片音频失败，已保留无原片伴音的成片"
+				} else if ok {
 					finalPath = muxedPath
 				}
 			}
 		}
 	}
-	finalData, err := os.ReadFile(finalPath)
+	finalFile, err := os.Open(finalPath)
 	if err != nil {
 		return nil, err
 	}
-	if len(finalData) == 0 {
+	defer finalFile.Close()
+	info, err := finalFile.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() == 0 {
 		return nil, errors.New("复刻视频合成为空")
 	}
 	key := newObjectKey(fmt.Sprintf("generated/%d/%d", job.OwnerUserID, job.ID), ".mp4")
-	if err := s.putObject(ctx, key, bytes.NewReader(finalData), int64(len(finalData)), "video/mp4"); err != nil {
+	if err := s.putObject(ctx, key, finalFile, info.Size(), "video/mp4"); err != nil {
 		return nil, err
 	}
 	return []models.Asset{{
 		OwnerUserID: job.OwnerUserID, JobID: job.ID,
 		Name: generatedName(job, job.Prompt, 1, 1, ".mp4"), Kind: "video",
-		Source: job.ToolName, Size: humanSize(int64(len(finalData))),
+		Source: job.ToolName, Size: humanSize(info.Size()),
 		URL: s.objectURL(key), ObjectKey: key, MimeType: "video/mp4", Seed: 0,
 	}}, nil
 }
@@ -666,6 +679,7 @@ func (s *Server) generateClonePhotoAssets(
 		}
 	}
 	assets := make([]models.Asset, 0, count)
+	generatedRefs := make([]ai.Reference, 0, count)
 	for index := 0; index < count; index++ {
 		if err := s.ensureJobRunning(job.ID); err != nil {
 			return assets, err
@@ -713,13 +727,19 @@ func (s *Server) generateClonePhotoAssets(
 			Source: job.ToolName, Size: humanSize(int64(len(result.Data))),
 			URL: s.objectURL(key), ObjectKey: key, MimeType: result.MIME, Seed: index % 6,
 		})
+		if newPlan {
+			generatedRefs = append(generatedRefs, ai.Reference{
+				Name: fmt.Sprintf("第%d页", index+1), Kind: "image", Role: "generated_page",
+				MIME: result.MIME, Data: result.Data,
+			})
+		}
 	}
 	if newPlan {
 		params["completedPages"] = len(assets)
 		if err := s.checkpointCloneRender(job.ID, params, "photo_caption", ""); err != nil {
 			return assets, err
 		}
-		s.completeClonePhotoCopy(ctx, copyProvider, params, assets)
+		s.completeClonePhotoCopyWithRefs(ctx, copyProvider, params, generatedRefs)
 		params["stage"] = "completed"
 	}
 	return assets, nil
@@ -731,13 +751,18 @@ func (s *Server) completeClonePhotoCopy(ctx context.Context, provider ai.Provide
 		keys = append(keys, asset.ObjectKey)
 	}
 	images, err := s.loadCloneSnapshotRefs(ctx, keys, "generated_page")
-	var copy clonePhotoCopy
-	if err == nil {
-		copy, err = generateClonePhotoCopy(ctx, provider, firstText(params["platform"]), map[string]interface{}{
-			"sourceTitle": params["sourceTitle"], "sourceText": params["sourceText"], "referenceText": params["referenceText"],
-			"target": params["productText"], "targetBrief": params["targetBrief"], "visualStrategy": params["photoStrategy"],
-		}, images)
+	if err != nil {
+		params["photoCaptionError"] = truncateRunes(err.Error(), 500)
+		return
 	}
+	s.completeClonePhotoCopyWithRefs(ctx, provider, params, images)
+}
+
+func (s *Server) completeClonePhotoCopyWithRefs(ctx context.Context, provider ai.Provider, params map[string]interface{}, images []ai.Reference) {
+	copy, err := generateClonePhotoCopy(ctx, provider, firstText(params["platform"]), map[string]interface{}{
+		"sourceTitle": params["sourceTitle"], "sourceText": params["sourceText"], "referenceText": params["referenceText"],
+		"target": params["productText"], "targetBrief": params["targetBrief"], "visualStrategy": params["photoStrategy"],
+	}, images)
 	if err != nil {
 		params["photoCaptionError"] = truncateRunes(err.Error(), 500)
 		return

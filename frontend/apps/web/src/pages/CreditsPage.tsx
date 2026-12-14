@@ -78,12 +78,12 @@ export default function CreditsPage() {
   }, [load])
 
   useEffect(() => {
-    void refreshConfig()
-  }, [refreshConfig])
-
-  useEffect(() => {
+    let lastSync = Date.now()
     const syncConfig = () => {
-      if (document.visibilityState === 'visible') void refreshConfig()
+      if (document.visibilityState !== 'visible') return
+      if (Date.now() - lastSync < 3000) return
+      lastSync = Date.now()
+      void refreshConfig()
     }
     window.addEventListener('focus', syncConfig)
     document.addEventListener('visibilitychange', syncConfig)
@@ -100,8 +100,9 @@ export default function CreditsPage() {
       .then((order) => setCheckout({ order, mockMode: true }))
       .catch(() => {
         toast('未找到该订单，请重新发起支付', 'error')
-        params.delete('mockOrder')
-        setParams(params, { replace: true })
+        const nextParams = new URLSearchParams(params)
+        nextParams.delete('mockOrder')
+        setParams(nextParams, { replace: true })
       })
   }, [params, setParams, toast])
 
@@ -111,7 +112,17 @@ export default function CreditsPage() {
   useEffect(() => {
     if (!checkoutOrderNo || (checkoutStatus !== 'pending' && (checkoutStatus !== 'expired' || mockCheckout))) return
     const controller = new AbortController()
+    let expiredChecks = 0
+    const interval = checkoutStatus === 'expired' ? 15000 : 4000
+    let timer = 0
     async function checkOrder() {
+      if (controller.signal.aborted) return
+      if (document.visibilityState !== 'visible') {
+        timer = window.setTimeout(checkOrder, interval)
+        return
+      }
+      if (checkoutStatus === 'expired' && expiredChecks >= 4) return
+      if (checkoutStatus === 'expired') expiredChecks += 1
       try {
         const order = await api<PaymentOrder>(`/credit/orders/${checkoutOrderNo}`, { signal: controller.signal })
         if (controller.signal.aborted) return
@@ -124,9 +135,10 @@ export default function CreditsPage() {
       } catch {
         if (controller.signal.aborted) return
       }
-      timer = window.setTimeout(checkOrder, checkoutStatus === 'expired' ? 15000 : 4000)
+      if (checkoutStatus === 'expired' && expiredChecks >= 4) return
+      timer = window.setTimeout(checkOrder, interval)
     }
-    let timer = window.setTimeout(checkOrder, checkoutStatus === 'expired' ? 15000 : 4000)
+    timer = window.setTimeout(checkOrder, interval)
     return () => {
       controller.abort()
       window.clearTimeout(timer)

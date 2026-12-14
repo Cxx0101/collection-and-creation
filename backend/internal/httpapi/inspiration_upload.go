@@ -13,6 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"sparkstudio/backend/internal/models"
 )
@@ -172,8 +174,30 @@ func (s *Server) SubmitInspiration(c *gin.Context) {
 		AgreementTitle: agreementTitle, AgreementHash: currentVersion, AgreementAcceptedAt: &now,
 		CreatedAt: now, UpdatedAt: now,
 	}
-	if err := s.DB.WithContext(ctx).Create(&row).Error; err != nil {
+	var errTooManyPending = errors.New("too many pending uploads")
+	var currentPending int64
+	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var owner models.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&owner, user.ID).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.Inspiration{}).
+			Where("submitter_id = ? AND published_at IS NULL AND review_status = ?", user.ID, "pending").
+			Count(&currentPending).Error; err != nil {
+			return err
+		}
+		if currentPending >= inspirationUploadPendingLimit {
+			return errTooManyPending
+		}
+		return tx.Create(&row).Error
+	})
+	if err != nil {
 		s.cleanInspirationFiles(ctx, newKeys)
+		if errors.Is(err, errTooManyPending) {
+			Fail(c, http.StatusTooManyRequests,
+				fmt.Sprintf("你还有 %d 个作品待审核，请等待审核完成后再提交", currentPending))
+			return
+		}
 		_ = c.Error(err)
 		FailWithError(c, http.StatusInternalServerError, "投稿保存失败，请稍后重试", err)
 		return

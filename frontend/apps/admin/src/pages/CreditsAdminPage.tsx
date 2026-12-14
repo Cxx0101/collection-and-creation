@@ -134,7 +134,8 @@ export default function CreditsAdminPage() {
   }
 
   const removePackage = async () => {
-    if (!deletePackage) return
+    if (!deletePackage || busy) return
+    setBusy(true)
     try {
       await del(`/admin/packages/${deletePackage.id}`)
       setPackages((current) => current.filter((pkg) => pkg.id !== deletePackage.id))
@@ -142,10 +143,14 @@ export default function CreditsAdminPage() {
       toast('套餐已删除')
     } catch (error) {
       toast(error instanceof Error ? error.message : '套餐删除失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
   const togglePackage = async (pkg: CreditPackage) => {
+    if (busy) return
+    setBusy(true)
     try {
       const row = await put<CreditPackage>(`/admin/packages/${pkg.id}`, {
         name: pkg.name,
@@ -161,6 +166,8 @@ export default function CreditsAdminPage() {
       toast(row.enabled ? '套餐已上架并同步前台' : '套餐已下架，前台立即隐藏', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '套餐状态切换失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -197,6 +204,15 @@ export default function CreditsAdminPage() {
         'payment.wechat.platformPublicKey': current['payment.wechat.platformPublicKey'] || Boolean(paymentForm.wechatPlatformPublicKey),
         'payment.fyepay.key': current['payment.fyepay.key'] || Boolean(paymentForm.fyepayKey),
       }))
+      setPaymentForm((current) => ({
+        ...current,
+        alipayPrivateKey: '',
+        alipayPublicKey: '',
+        wechatApiV3Key: '',
+        wechatPrivateKey: '',
+        wechatPlatformPublicKey: '',
+        fyepayKey: '',
+      }))
       toast('支付通道配置已加密保存', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '支付配置保存失败', 'error')
@@ -206,6 +222,7 @@ export default function CreditsAdminPage() {
   }
 
   const markPaid = async (row: OrderRow) => {
+    if (busy) return
     const tradeNo = window.prompt(
       `人工核销订单 ${row.order.orderNo}：请先在支付渠道后台核实到账，然后粘贴该笔支付的真实交易号。`,
       row.order.externalTradeNo || '',
@@ -215,12 +232,16 @@ export default function CreditsAdminPage() {
       toast('必须填写真实支付交易号才能核销入账', 'error')
       return
     }
+    setBusy(true)
     try {
       await post(`/admin/orders/${row.order.id}/mark-paid`, { tradeNo: tradeNo.trim() })
-      await load()
+      const nextOrders = await api<OrderRow[]>('/admin/orders')
+      setOrders(nextOrders)
       toast('订单已核销并完成积分入账', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '订单核销失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 

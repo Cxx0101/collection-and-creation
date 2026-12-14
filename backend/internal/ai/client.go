@@ -13,6 +13,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -175,6 +176,69 @@ func Download(ctx context.Context, rawURL string) ([]byte, string, error) {
 		mimeType = http.DetectContentType(data)
 	}
 	return data, mimeType, nil
+}
+
+func DownloadToFile(ctx context.Context, rawURL, destination string) (int64, string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" || parsed.User != nil {
+		return 0, "", errors.New("模型返回的下载地址无效")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	resp, err := egress.MediaClient(3 * time.Minute).Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, "", fmt.Errorf("下载生成产物失败（HTTP %d）", resp.StatusCode)
+	}
+	file, err := os.OpenFile(destination, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return 0, "", err
+	}
+	var head [512]byte
+	headLen, readErr := io.ReadFull(resp.Body, head[:])
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		_ = file.Close()
+		_ = os.Remove(destination)
+		return 0, "", readErr
+	}
+	var written int64
+	if headLen > 0 {
+		n, writeErr := file.Write(head[:headLen])
+		if writeErr != nil {
+			_ = file.Close()
+			_ = os.Remove(destination)
+			return 0, "", writeErr
+		}
+		written += int64(n)
+	}
+	remaining := int64(maxMediaSize) - written + 1
+	if remaining > 0 && readErr == nil {
+		n, copyErr := io.Copy(file, io.LimitReader(resp.Body, remaining))
+		if copyErr != nil {
+			_ = file.Close()
+			_ = os.Remove(destination)
+			return 0, "", copyErr
+		}
+		written += n
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(destination)
+		return 0, "", err
+	}
+	if written > maxMediaSize {
+		_ = os.Remove(destination)
+		return 0, "", errors.New("生成产物超过 80MB 限制")
+	}
+	mimeType := strings.Split(resp.Header.Get("Content-Type"), ";")[0]
+	if mimeType == "" && headLen > 0 {
+		mimeType = http.DetectContentType(head[:headLen])
+	}
+	return written, mimeType, nil
 }
 
 func generateArkImage(ctx context.Context, provider Provider, req ImageRequest) (ImageResult, error) {
@@ -531,7 +595,7 @@ func submitArkVideo(ctx context.Context, provider Provider, req VideoRequest) (V
 }
 
 func pollArkVideo(ctx context.Context, provider Provider, task VideoTask) (VideoStatus, error) {
-	payload, err := doJSON(ctx, http.MethodGet, joinURL(provider.BaseURL, "/contents/generations/tasks/"+url.PathEscape(task.ID)), provider.APIKey, nil, nil)
+	payload, err := doJSONWithTimeout(ctx, 30*time.Second, http.MethodGet, joinURL(provider.BaseURL, "/contents/generations/tasks/"+url.PathEscape(task.ID)), provider.APIKey, nil, nil)
 	if err != nil {
 		return VideoStatus{}, err
 	}
@@ -568,7 +632,7 @@ func submitMiniMaxVideo(ctx context.Context, provider Provider, req VideoRequest
 }
 
 func pollMiniMaxVideo(ctx context.Context, provider Provider, task VideoTask) (VideoStatus, error) {
-	payload, err := doJSON(ctx, http.MethodGet, joinURL(provider.BaseURL, "/v2/query/video_generation/"+url.PathEscape(task.ID)), provider.APIKey, nil, nil)
+	payload, err := doJSONWithTimeout(ctx, 30*time.Second, http.MethodGet, joinURL(provider.BaseURL, "/v2/query/video_generation/"+url.PathEscape(task.ID)), provider.APIKey, nil, nil)
 	if err != nil {
 		return VideoStatus{}, err
 	}
@@ -619,7 +683,7 @@ func pollKlingVideo(ctx context.Context, provider Provider, task VideoTask) (Vid
 	if err != nil {
 		return VideoStatus{}, err
 	}
-	payload, err := doJSON(ctx, http.MethodGet, joinURL(provider.BaseURL, task.CreatePath+"/"+url.PathEscape(task.ID)), token, nil, nil)
+	payload, err := doJSONWithTimeout(ctx, 30*time.Second, http.MethodGet, joinURL(provider.BaseURL, task.CreatePath+"/"+url.PathEscape(task.ID)), token, nil, nil)
 	if err != nil {
 		return VideoStatus{}, err
 	}
@@ -664,7 +728,7 @@ func submitQwenVideo(ctx context.Context, provider Provider, req VideoRequest) (
 }
 
 func pollQwenVideo(ctx context.Context, provider Provider, task VideoTask) (VideoStatus, error) {
-	payload, err := doJSON(ctx, http.MethodGet, joinURL(provider.BaseURL, "/api/v1/tasks/"+url.PathEscape(task.ID)), provider.APIKey, nil, nil)
+	payload, err := doJSONWithTimeout(ctx, 30*time.Second, http.MethodGet, joinURL(provider.BaseURL, "/api/v1/tasks/"+url.PathEscape(task.ID)), provider.APIKey, nil, nil)
 	if err != nil {
 		return VideoStatus{}, err
 	}
@@ -674,6 +738,10 @@ func pollQwenVideo(ctx context.Context, provider Provider, task VideoTask) (Vide
 }
 
 func doJSON(ctx context.Context, method, endpoint, bearer string, headers map[string]string, body interface{}) (map[string]interface{}, error) {
+	return doJSONWithTimeout(ctx, 6*time.Minute, method, endpoint, bearer, headers, body)
+}
+
+func doJSONWithTimeout(ctx context.Context, timeout time.Duration, method, endpoint, bearer string, headers map[string]string, body interface{}) (map[string]interface{}, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -696,7 +764,7 @@ func doJSON(ctx context.Context, method, endpoint, bearer string, headers map[st
 		req.Header.Set(key, value)
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := egress.Client(6 * time.Minute).Do(req)
+	resp, err := egress.Client(timeout).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("模型接口连接失败：%w", err)
 	}
@@ -705,9 +773,13 @@ func doJSON(ctx context.Context, method, endpoint, bearer string, headers map[st
 }
 
 func decodeResponse(resp *http.Response) (map[string]interface{}, error) {
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	const maxJSONResponseBytes = 32 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes+1))
 	if err != nil {
 		return nil, err
+	}
+	if len(raw) > maxJSONResponseBytes {
+		return nil, errors.New("模型接口返回体超过 32MB 限制")
 	}
 	var payload map[string]interface{}
 	_ = json.Unmarshal(raw, &payload)

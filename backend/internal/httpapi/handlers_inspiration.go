@@ -213,6 +213,11 @@ func (s *Server) PublicInspirationMedia(c *gin.Context) {
 			FailWithError(c, http.StatusServiceUnavailable, "作品媒体暂时不可用", err)
 			return
 		}
+		if row.PublishedAt != nil {
+			c.Header("Cache-Control", "public, max-age=3600")
+		} else {
+			c.Header("Cache-Control", "private, no-store")
+		}
 		if engine.Provider() != "local" {
 			signed, err := engine.SignedURL(ctx, media.Key, 5*time.Minute)
 			if err != nil {
@@ -235,7 +240,11 @@ func (s *Server) PublicInspirationMedia(c *gin.Context) {
 		}
 		c.Header("Content-Type", media.MimeType)
 		c.Header("X-Content-Type-Options", "nosniff")
-		http.ServeContent(c.Writer, c.Request, path.Base(media.Key), time.Time{}, content)
+		modTime := time.Time{}
+		if row.PublishedAt != nil {
+			modTime = row.UpdatedAt
+		}
+		http.ServeContent(c.Writer, c.Request, path.Base(media.Key), modTime, content)
 		return
 	}
 	Fail(c, http.StatusNotFound, "作品媒体不存在")

@@ -951,7 +951,8 @@ func (s *Server) RenderClone(c *gin.Context) {
 		Fail(c, 400, err.Error())
 		return
 	}
-	submitted, err := s.submittedCloneRender(u.ID, uint(numberAsInt(req.Params["analysisJobId"])), mode)
+	analysisJobID := uint(numberAsInt(req.Params["analysisJobId"]))
+	submitted, err := s.submittedCloneRender(u.ID, analysisJobID, mode)
 	if err != nil {
 		FailWithError(c, 500, "核对已有复刻任务失败，请刷新后重试", err)
 		return
@@ -1017,7 +1018,7 @@ func (s *Server) RenderClone(c *gin.Context) {
 		return
 	}
 	job := models.StudioJob{
-		OwnerUserID: u.ID, Tool: "clone_" + mode, ToolName: "爆款复刻",
+		OwnerUserID: u.ID, AnalysisJobID: analysisJobID, Tool: "clone_" + mode, ToolName: "爆款复刻",
 		ModelSource: modelSource, ModelID: req.ModelID, ModelLabel: label,
 		Prompt: req.Prompt, ParamsJSON: string(paramsJSON), Status: "queued",
 		CreditsCharged: estimated, ResultCount: 0,

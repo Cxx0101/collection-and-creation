@@ -4,6 +4,11 @@ import type { PublicConfig, User } from './types'
 
 type Toast = { id: number; message: string; type: 'default' | 'success' | 'error' }
 
+type ToastContextValue = {
+  toasts: Toast[]
+  dismissToast: (id: number) => void
+}
+
 type AppContextValue = {
   user: User | null
   config: PublicConfig | null
@@ -13,11 +18,10 @@ type AppContextValue = {
   refreshUser: () => Promise<User | null>
   refreshConfig: () => Promise<PublicConfig | null>
   toast: (message: string, type?: Toast['type']) => void
-  toasts: Toast[]
-  dismissToast: (id: number) => void
 }
 
 const AppContext = createContext<AppContextValue | null>(null)
+const ToastContext = createContext<ToastContextValue | null>(null)
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
@@ -76,6 +80,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [refreshConfig, refreshUser])
 
   useEffect(() => {
+    const onUnauthorized = () => {
+      setUser((current) => {
+        if (current) {
+          toast('登录状态已失效，请重新登录', 'error')
+        }
+        return null
+      })
+    }
+    window.addEventListener('sparkstudio:unauthorized', onUnauthorized)
+    return () => window.removeEventListener('sparkstudio:unauthorized', onUnauthorized)
+  }, [toast])
+
+  useEffect(() => {
     const site = config?.site
     if (!site?.name) return
     document.title = `${site.name} · AI 内容创作平台`
@@ -94,6 +111,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setUser(null)
   }, [])
 
+  const dismissToast = useCallback((id: number) => {
+    setToasts((current) => current.filter((t) => t.id !== id))
+  }, [])
+
+  const toastValue = useMemo(() => ({ toasts, dismissToast }), [dismissToast, toasts])
+
   const value = useMemo(
     () => ({
       user,
@@ -104,17 +127,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshUser,
       refreshConfig,
       toast,
-      toasts,
-      dismissToast: (id: number) => setToasts((current) => current.filter((t) => t.id !== id)),
     }),
-    [booting, config, login, logout, refreshConfig, refreshUser, toast, toasts, user],
+    [booting, config, login, logout, refreshConfig, refreshUser, toast, user],
   )
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>
+  return (
+    <AppContext.Provider value={value}>
+      <ToastContext.Provider value={toastValue}>{children}</ToastContext.Provider>
+    </AppContext.Provider>
+  )
 }
 
 export function useApp() {
   const value = useContext(AppContext)
   if (!value) throw new Error('useApp must be used inside AppProvider')
+  return value
+}
+
+export function useToasts() {
+  const value = useContext(ToastContext)
+  if (!value) throw new Error('useToasts must be used inside AppProvider')
   return value
 }

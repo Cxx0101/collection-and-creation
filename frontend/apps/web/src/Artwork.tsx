@@ -21,9 +21,9 @@ const palettes = [
 export function Artwork({ seed = 0, label = 'AI Visual', sublabel = '', className, url, alt, kind = 'image', fit = 'contain' }: Props) {
   if (url) {
     if (kind === 'video') {
-      return <video className={className} src={url} aria-label={alt || label} controls style={{ width: '100%', height: '100%', objectFit: fit }} />
+      return <video className={className} src={url} aria-label={alt || label} controls preload="metadata" style={{ width: '100%', height: '100%', objectFit: fit }} />
     }
-    return <img className={className} src={url} alt={alt || label} style={{ width: '100%', height: '100%', objectFit: fit }} />
+    return <img className={className} src={url} alt={alt || label} loading="lazy" decoding="async" style={{ width: '100%', height: '100%', objectFit: fit }} />
   }
   const p = palettes[Math.abs(seed) % palettes.length]
   const gid = `art-grad-${Math.abs(seed)}-${String(label).replace(/[^a-zA-Z0-9]/g, '').slice(0, 12)}`

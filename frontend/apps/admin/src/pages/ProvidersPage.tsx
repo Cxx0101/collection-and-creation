@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, del, post, put } from '../api'
 import { useAdmin } from '../AppContext'
 import { Confirm, Empty, Modal } from '../components'
@@ -91,6 +91,8 @@ export default function ProvidersPage() {
   const [remoteLoading, setRemoteLoading] = useState(false)
   const [remotePanelOpen, setRemotePanelOpen] = useState(false)
   const [remoteQuery, setRemoteQuery] = useState('')
+  const remoteRequestRef = useRef<AbortController | null>(null)
+  useEffect(() => () => remoteRequestRef.current?.abort(), [])
   const [deleteTarget, setDeleteTarget] = useState<{ type: 'provider' | 'model'; provider: Provider; model?: ProviderModel } | null>(null)
   const [busy, setBusy] = useState(false)
   const [defaults, setDefaults] = useState({ understanding: '', image: '' })
@@ -166,6 +168,8 @@ export default function ProvidersPage() {
   }
 
   const toggleProvider = async (provider: Provider) => {
+    if (busy) return
+    setBusy(true)
     try {
       await put(`/admin/providers/${provider.id}`, {
         provider: provider.provider,
@@ -180,6 +184,8 @@ export default function ProvidersPage() {
       toast(provider.enabled ? '供应商已停用' : '供应商已启用', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '供应商状态切换失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -213,17 +219,28 @@ export default function ProvidersPage() {
   const pullRemoteModels = async () => {
     if (!modelProvider) return
     if (!modelProvider.hasApiKey) return toast('该供应商尚未保存 API Key，请先在供应商配置中补齐密钥', 'error')
+    remoteRequestRef.current?.abort()
+    const controller = new AbortController()
+    remoteRequestRef.current = controller
+    const targetProviderId = modelProvider.id
     setRemoteLoading(true)
     try {
-      const data = await api<{ models: RemoteModelOption[]; count: number }>(`/admin/providers/${modelProvider.id}/remote-models`)
+      const data = await api<{ models: RemoteModelOption[]; count: number }>(
+        `/admin/providers/${targetProviderId}/remote-models`,
+        { signal: controller.signal },
+      )
+      if (controller.signal.aborted) return
       setRemoteModels(data.models || [])
       setRemoteQuery('')
       setRemotePanelOpen(true)
       toast(`已拉取 ${data.models?.length || 0} 个模型，点击列表即可填入`, 'success')
     } catch (error) {
+      if (controller.signal.aborted) return
       toast(error instanceof Error ? error.message : '模型列表拉取失败', 'error')
     } finally {
-      setRemoteLoading(false)
+      if (remoteRequestRef.current === controller) {
+        setRemoteLoading(false)
+      }
     }
   }
 
@@ -257,6 +274,8 @@ export default function ProvidersPage() {
   }
 
   const toggleModel = async (provider: Provider, model: ProviderModel) => {
+    if (busy) return
+    setBusy(true)
     try {
       await put(`/admin/providers/${provider.id}/models/${model.id}`, {
         modelId: model.modelId,
@@ -275,11 +294,14 @@ export default function ProvidersPage() {
       toast(model.enabled ? '模型已停用' : '模型已启用', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '模型状态切换失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
   const remove = async () => {
-    if (!deleteTarget) return
+    if (!deleteTarget || busy) return
+    setBusy(true)
     try {
       if (deleteTarget.type === 'provider') {
         await del(`/admin/providers/${deleteTarget.provider.id}`)
@@ -291,6 +313,8 @@ export default function ProvidersPage() {
       toast(deleteTarget.type === 'provider' ? '供应商及旗下模型已删除' : '模型已删除')
     } catch (error) {
       toast(error instanceof Error ? error.message : '删除失败', 'error')
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -558,6 +582,8 @@ export default function ProvidersPage() {
                 }))
               }
               setModelProvider(nextProvider)
+              remoteRequestRef.current?.abort()
+              setRemoteLoading(false)
               setRemoteModels([])
               setRemotePanelOpen(false)
               setRemoteQuery('')
