@@ -11,7 +11,7 @@ type AppContextValue = {
   login: (token: string, user: User) => void
   logout: () => void
   refreshUser: () => Promise<User | null>
-  refreshConfig: () => Promise<void>
+  refreshConfig: () => Promise<PublicConfig | null>
   toast: (message: string, type?: Toast['type']) => void
   toasts: Toast[]
   dismissToast: (id: number) => void
@@ -54,10 +54,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const refreshConfig = useCallback(async () => {
     try {
-      const fresh = await api<PublicConfig>('/public/config')
+      const fresh = await api<PublicConfig>('/public/config', { cache: 'no-store' })
       setConfig(fresh)
+      return fresh
     } catch {
       // The login screen remains usable with safe defaults if the API is restarting.
+      return null
     }
   }, [])
 

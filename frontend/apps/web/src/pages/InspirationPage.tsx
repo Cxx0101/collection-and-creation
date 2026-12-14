@@ -265,9 +265,11 @@ function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitte
   onClose: () => void
   onSubmitted: () => void
 }) {
-  const { toast } = useApp()
-  const [step, setStep] = useState<'agreement' | 'form'>('agreement')
-  const [agreed, setAgreed] = useState(false)
+  const { refreshConfig, toast } = useApp()
+  const [formVersion, setFormVersion] = useState<string | null>(null)
+  const [agreedVersion, setAgreedVersion] = useState<string | null>(null)
+  const [staleVersion, setStaleVersion] = useState<string | null>(null)
+  const agreed = Boolean(policy?.enabled && policy.version && agreedVersion === policy.version)
   const [title, setTitle] = useState('')
   const [category, setCategory] = useState('')
   const [prompt, setPrompt] = useState('')
@@ -285,8 +287,9 @@ function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitte
 
   useEffect(() => {
     if (open) {
-      setStep('agreement')
-      setAgreed(false)
+      setFormVersion(null)
+      setAgreedVersion(null)
+      setStaleVersion(null)
       setTitle('')
       setCategory('')
       setPrompt('')
@@ -347,8 +350,32 @@ function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitte
     setFiles((current) => [...current, ...additions])
   }
 
+  const refreshUploadPolicy = async (rejectedVersion: string) => {
+    const latest = await refreshConfig()
+    const next = latest?.inspirationUpload
+    if (latest && !next?.enabled) {
+      setError('投稿暂未开放。你的草稿仍保留在当前窗口。')
+    } else if (!next?.version || next.version === rejectedVersion) {
+      setError('暂时无法加载新版协议。你的草稿已保留，请重试。')
+    } else {
+      setStaleVersion(null)
+      setError('上传协议已更新。你的草稿已保留，请阅读新版协议后重新确认。')
+    }
+  }
+
+  const retryUploadPolicy = async () => {
+    if (busy || staleVersion === null) return
+    setBusy(true)
+    setError('')
+    try {
+      await refreshUploadPolicy(staleVersion)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const submit = async () => {
-    if (!policy || busy) return
+    if (!policy || !agreed || staleVersion !== null || busy) return
     if (!title.trim()) return setError('请填写作品标题')
     if (!category.trim()) return setError('请填写作品分类')
     if (!files.length) return setError('请至少上传 1 个投稿文件')
@@ -369,37 +396,51 @@ function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitte
       onSubmitted()
     } catch (err) {
       const message = err instanceof Error ? err.message : '投稿失败，请稍后重试'
-      setError(message)
       if (err instanceof ApiError && err.status === 409) {
-        setStep('agreement')
-        setAgreed(false)
+        setFormVersion(null)
+        setAgreedVersion(null)
+        setStaleVersion(policy.version)
+        await refreshUploadPolicy(policy.version)
+      } else {
+        setError(message)
       }
     } finally {
       setBusy(false)
     }
   }
 
-  const agreementStep = step === 'agreement'
+  const reloadingPolicy = staleVersion !== null
+  const agreementStep = !agreed || formVersion !== policy?.version || reloadingPolicy
 
   return (
     <Modal
-      open={open && Boolean(policy)}
+      open={open && (Boolean(policy) || reloadingPolicy)}
       title={agreementStep ? '上传灵感作品' : '填写作品资料'}
       wide
       className="inspiration-upload-modal"
       closeDisabled={busy}
       onClose={onClose}
-      footer={policy ? (
+      footer={reloadingPolicy ? (
+        <>
+          <button type="button" className="btn btn-outline" disabled={busy} onClick={onClose}>取消</button>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void retryUploadPolicy()}>
+            {busy ? '正在加载协议…' : '重试加载协议'}
+          </button>
+        </>
+      ) : policy ? (
         agreementStep ? (
           <>
-            <button type="button" className="btn btn-outline" onClick={onClose}>取消</button>
-            <button type="button" className="btn btn-primary" disabled={!agreed} onClick={() => setStep('form')}>
+            <button type="button" className="btn btn-outline" disabled={busy} onClick={onClose}>取消</button>
+            <button type="button" className="btn btn-primary" disabled={busy || !agreed} onClick={() => {
+              setError('')
+              setFormVersion(policy.version)
+            }}>
               同意并继续
             </button>
           </>
         ) : (
           <>
-            <button type="button" className="btn btn-outline" disabled={busy} onClick={() => setStep('agreement')}>返回协议</button>
+            <button type="button" className="btn btn-outline" disabled={busy} onClick={() => setFormVersion(null)}>返回协议</button>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void submit()}>
               {busy ? '提交中…' : '提交审核'}
             </button>
@@ -407,7 +448,12 @@ function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitte
         )
       ) : null}
     >
-      {!policy ? null : agreementStep ? (
+      {reloadingPolicy ? (
+        <div className="inspiration-agreement">
+          {busy ? <div role="status">正在加载新版上传协议，草稿已保留。</div>
+            : <div className="inspiration-editor-error" role="alert">{error}</div>}
+        </div>
+      ) : !policy ? null : agreementStep ? (
         <div className="inspiration-agreement">
           {error ? <div className="inspiration-editor-error" role="alert">{error}</div> : null}
           <div className="inspiration-agreement-head">
@@ -416,7 +462,8 @@ function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitte
           </div>
           <div className="inspiration-agreement-content" tabIndex={0}>{policy.content}</div>
           <label className="inspiration-agreement-check">
-            <input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} />
+            <input type="checkbox" checked={agreed} disabled={busy || !policy.enabled}
+              onChange={(event) => setAgreedVersion(event.target.checked ? policy.version : null)} />
             <span>我已阅读并同意《{policy.title}》</span>
           </label>
         </div>
