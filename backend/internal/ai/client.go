@@ -58,8 +58,9 @@ type TextMessage struct {
 }
 
 type TextOptions struct {
-	JSONOnly  bool
-	MaxTokens int
+	JSONOnly        bool
+	MaxTokens       int
+	DisableThinking bool
 }
 
 type VideoRequest struct {
@@ -368,7 +369,15 @@ func generateOpenAIText(
 	if options.JSONOnly {
 		body["response_format"] = map[string]interface{}{"type": "json_object"}
 	}
+	canDisableThinking := options.DisableThinking && normalizeProtocol(provider.Protocol) == "ark"
+	if canDisableThinking {
+		body["thinking"] = map[string]interface{}{"type": "disabled"}
+	}
 	payload, err := doJSON(ctx, http.MethodPost, joinURL(provider.BaseURL, "/chat/completions"), provider.APIKey, nil, body)
+	if err != nil && canDisableThinking && thinkingParameterRejected(err) {
+		delete(body, "thinking")
+		payload, err = doJSON(ctx, http.MethodPost, joinURL(provider.BaseURL, "/chat/completions"), provider.APIKey, nil, body)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -389,6 +398,22 @@ func generateOpenAIText(
 		return "", fmt.Errorf("文本模型输出被长度限制截断（finish_reason=length），已生成 %d 字", len([]rune(text)))
 	}
 	return text, nil
+}
+
+func thinkingParameterRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	if !strings.Contains(message, "thinking") && !strings.Contains(message, "reasoning") {
+		return false
+	}
+	for _, hint := range []string{"400", "invalid", "unsupported", "unknown", "not support", "不支持", "无法识别"} {
+		if strings.Contains(message, hint) {
+			return true
+		}
+	}
+	return false
 }
 
 func completionStopReason(choice map[string]interface{}) string {

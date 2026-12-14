@@ -55,6 +55,7 @@ type cloneAnalysisMedia struct {
 	VideoKey        string
 	FrameKeys       []string
 	EvidenceKeys    [][]string
+	RangeFrameRefs  [][]ai.Reference
 	ProductKeys     []string
 	PhotoPageCount  int
 	SourceImageKeys []string
@@ -391,7 +392,7 @@ func extractCloneFrame(ctx context.Context, videoPath string, timestamp float64,
 	cmd := exec.CommandContext(ctx, ffmpegBinary(),
 		"-y", "-hide_banner", "-loglevel", "error",
 		"-ss", fmt.Sprintf("%.3f", timestamp), "-i", videoPath,
-		"-frames:v", "1", "-vf", "scale='min(720,iw)':-2", "-q:v", "3", destination,
+		"-frames:v", "1", "-vf", "scale='min(640,iw)':-2", "-q:v", "4", destination,
 	)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("关键帧抽取失败：%s", strings.TrimSpace(string(output)))

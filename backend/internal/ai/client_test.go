@@ -156,6 +156,54 @@ func TestGenerateTextRequestsJSONModeAndTokenBudget(t *testing.T) {
 	}
 }
 
+func TestGenerateTextDisablesArkThinking(t *testing.T) {
+	var payload map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}`))
+	}))
+	defer server.Close()
+
+	if _, err := GenerateTextWithOptions(context.Background(), Provider{
+		Protocol: "ark", BaseURL: server.URL, APIKey: "token", Model: "doubao-seed-2-1-pro",
+	}, "system", "prompt", nil, TextOptions{DisableThinking: true}); err != nil {
+		t.Fatalf("GenerateTextWithOptions: %v", err)
+	}
+	thinking, _ := payload["thinking"].(map[string]interface{})
+	if thinking["type"] != "disabled" {
+		t.Fatalf("thinking = %#v", payload["thinking"])
+	}
+}
+
+func TestGenerateTextRetriesWithoutUnsupportedThinking(t *testing.T) {
+	var calls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		if _, ok := payload["thinking"]; ok {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"thinking is not supported"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}]}`))
+	}))
+	defer server.Close()
+
+	text, err := GenerateTextWithOptions(context.Background(), Provider{
+		Protocol: "ark", BaseURL: server.URL, APIKey: "token", Model: "doubao-seed-2-1-pro",
+	}, "system", "prompt", nil, TextOptions{DisableThinking: true})
+	if err != nil || text != "ok" || calls != 2 {
+		t.Fatalf("text = %q, calls = %d, err = %v", text, calls, err)
+	}
+}
+
 func TestGenerateTextReportsTruncatedOutput(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

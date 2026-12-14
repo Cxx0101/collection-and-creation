@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -176,40 +177,149 @@ func splitCloneStoryboardRanges(shots []cloneClipRange) []cloneClipRange {
 }
 
 func cloneEvidencePositions(ranges []cloneClipRange) [][]float64 {
-	portions := make([][]float64, len(ranges))
-	order := make([]int, len(ranges))
+	positions := make([][]float64, len(ranges))
+	if len(ranges) == 0 {
+		return positions
+	}
 	for index, clip := range ranges {
+		positions[index] = []float64{clip.Start + (clip.End-clip.Start)*0.5}
+	}
+
+	// Keep at least one frame per segment. Use the remaining budget for a
+	// second frame on the longest segments so short clips stay cheap.
+	budget := max(24, len(ranges))
+	remaining := budget - len(ranges)
+	if remaining <= 0 {
+		return positions
+	}
+	order := make([]int, len(ranges))
+	for index := range order {
 		order[index] = index
-		edge := 0.08
-		if clip.End-clip.Start > 2 {
-			edge = 0.05
-		}
-		portions[index] = []float64{edge, 1 - edge}
 	}
 	sort.SliceStable(order, func(i, j int) bool {
 		a, b := ranges[order[i]], ranges[order[j]]
 		return a.End-a.Start > b.End-b.Start
 	})
-	remaining := max(0, 48-len(ranges)*2)
-	for _, point := range []float64{0.5, 0.275, 0.725} {
-		for _, index := range order {
-			if remaining == 0 {
-				break
-			}
-			if point != 0.5 && ranges[index].End-ranges[index].Start <= 2 {
-				continue
-			}
-			portions[index] = append(portions[index], point)
-			remaining--
+	for _, index := range order {
+		if remaining == 0 {
+			break
+		}
+		clip := ranges[index]
+		if clip.End-clip.Start < 1.2 {
+			continue
+		}
+		positions[index] = []float64{
+			clip.Start + (clip.End-clip.Start)*0.18,
+			clip.Start + (clip.End-clip.Start)*0.82,
+		}
+		remaining--
+	}
+	return positions
+}
+
+func (s *Server) extractCloneEvidenceFrames(
+	ctx context.Context, job models.StudioJob, sourcePath, tempDir string,
+	ranges []cloneClipRange, firstReference int,
+) ([]string, [][]string, [][]ai.Reference, []ai.Reference, []string, error) {
+	positions := cloneEvidencePositions(ranges)
+	frameKeys := make([]string, len(ranges))
+	evidenceKeys := make([][]string, len(ranges))
+	rangeRefs := make([][]ai.Reference, len(ranges))
+	for index := range ranges {
+		evidenceKeys[index] = make([]string, len(positions[index]))
+		rangeRefs[index] = make([]ai.Reference, len(positions[index]))
+	}
+
+	type frameSample struct {
+		rangeIndex int
+		frameIndex int
+		timestamp  float64
+	}
+	samples := make([]frameSample, 0, len(ranges)*2)
+	for index, timestamps := range positions {
+		for frameIndex, timestamp := range timestamps {
+			samples = append(samples, frameSample{rangeIndex: index, frameIndex: frameIndex, timestamp: timestamp})
 		}
 	}
-	for index, clip := range ranges {
-		sort.Float64s(portions[index])
-		for point := range portions[index] {
-			portions[index][point] = clip.Start + (clip.End-clip.Start)*portions[index][point]
-		}
+	if len(samples) == 0 {
+		return frameKeys, evidenceKeys, rangeRefs, nil, nil, nil
 	}
-	return portions
+
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	workers := min(4, len(samples))
+	sem := make(chan struct{}, workers)
+	var wait sync.WaitGroup
+	var errOnce sync.Once
+	var firstErr error
+	var failedRange int
+	fail := func(rangeIndex int, err error) {
+		errOnce.Do(func() {
+			firstErr = err
+			failedRange = rangeIndex
+			cancel()
+		})
+	}
+	for _, sample := range samples {
+		wait.Add(1)
+		go func(sample frameSample) {
+			defer wait.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-workCtx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			framePath := filepath.Join(tempDir, fmt.Sprintf("evidence-%02d-%02d.jpg", sample.rangeIndex+1, sample.frameIndex+1))
+			if err := extractCloneFrame(workCtx, sourcePath, sample.timestamp, framePath); err != nil {
+				fail(sample.rangeIndex, err)
+				return
+			}
+			data, err := os.ReadFile(framePath)
+			if err != nil {
+				fail(sample.rangeIndex, err)
+				return
+			}
+			key, err := s.storeCloneFrame(workCtx, job.ID, job.OwnerUserID, sample.rangeIndex+1, fmt.Sprintf("evidence-%d", sample.frameIndex+1), data)
+			if err != nil {
+				fail(sample.rangeIndex, err)
+				return
+			}
+			evidenceKeys[sample.rangeIndex][sample.frameIndex] = key
+			rangeRefs[sample.rangeIndex][sample.frameIndex] = ai.Reference{
+				Kind: "image", MIME: "image/jpeg", Data: data,
+			}
+		}(sample)
+	}
+	wait.Wait()
+	if firstErr != nil {
+		return nil, nil, nil, nil, nil, fmt.Errorf("原片第 %d 段抽帧失败：%w", failedRange+1, firstErr)
+	}
+
+	flat := make([]ai.Reference, 0, len(samples))
+	labels := make([]string, 0, len(ranges))
+	cursor := firstReference
+	for index := range ranges {
+		for frameIndex, key := range evidenceKeys[index] {
+			if key == "" {
+				return nil, nil, nil, nil, nil, fmt.Errorf("原片第 %d 段缺少关键帧", index+1)
+			}
+			flat = append(flat, rangeRefs[index][frameIndex])
+		}
+		if len(evidenceKeys[index]) > 0 {
+			frameKeys[index] = evidenceKeys[index][0]
+		}
+		switch len(evidenceKeys[index]) {
+		case 0:
+			labels = append(labels, "")
+		case 1:
+			labels = append(labels, fmt.Sprintf("参考图 %d", cursor))
+		default:
+			labels = append(labels, fmt.Sprintf("参考图 %d–%d（段内按时间顺序排列）", cursor, cursor+len(evidenceKeys[index])-1))
+		}
+		cursor += len(evidenceKeys[index])
+	}
+	return frameKeys, evidenceKeys, rangeRefs, flat, labels, nil
 }
 
 func (s *Server) resolveCloneAnalysis(
@@ -375,31 +485,17 @@ func (s *Server) resolveCloneAnalysis(
 	media.Ranges = splitCloneStoryboardRanges(shots)
 	media.SourceDuration = media.Ranges[len(media.Ranges)-1].End
 	media.SourceRatio = nearestCloneVideoRatio(probe.Width, probe.Height)
-	media.FrameKeys = make([]string, len(media.Ranges))
-	media.EvidenceKeys = make([][]string, len(media.Ranges))
-	for index, positions := range cloneEvidencePositions(media.Ranges) {
-		first := len(references) + 1
-		for frameIndex, timestamp := range positions {
-			framePath := filepath.Join(tempDir, "evidence.jpg")
-			if err := extractCloneFrame(ctx, sourcePath, timestamp, framePath); err != nil {
-				return media, nil, nil, fmt.Errorf("原片第 %d 镜抽帧失败：%w", index+1, err)
-			}
-			data, err := os.ReadFile(framePath)
-			if err != nil {
-				return media, nil, nil, err
-			}
-			key, err := s.storeCloneFrame(ctx, job.ID, job.OwnerUserID, index+1, fmt.Sprintf("evidence-%d", frameIndex+1), data)
-			if err != nil {
-				return media, nil, nil, err
-			}
-			media.EvidenceKeys[index] = append(media.EvidenceKeys[index], key)
-			if frameIndex == 0 {
-				media.FrameKeys[index] = key
-			}
-			references = append(references, ai.Reference{Kind: "image", MIME: "image/jpeg", Data: data})
-		}
-		rangeLabels = append(rangeLabels, fmt.Sprintf("参考图 %d–%d（段内按时间顺序排列）", first, len(references)))
+	frameKeys, evidenceKeys, rangeRefs, evidenceReferences, labels, err := s.extractCloneEvidenceFrames(
+		ctx, job, sourcePath, tempDir, media.Ranges, len(references)+1,
+	)
+	if err != nil {
+		return media, nil, nil, err
 	}
+	media.FrameKeys = frameKeys
+	media.EvidenceKeys = evidenceKeys
+	media.RangeFrameRefs = rangeRefs
+	references = append(references, evidenceReferences...)
+	rangeLabels = labels
 	videoData, err := os.ReadFile(sourcePath)
 	if err != nil {
 		return media, nil, nil, err
@@ -553,20 +649,137 @@ func mapCloneResultToRanges(result cloneAnalyzeResult, media cloneAnalysisMedia)
 	return result
 }
 
+const (
+	cloneAnalysisBatchSize    = 6
+	cloneAnalysisBatchWorkers = 2
+	cloneAnalysisMaxTokens    = 6144
+)
+
+func cloneAnalysisBatches(total, size int) [][2]int {
+	if total <= 0 || size <= 0 {
+		return nil
+	}
+	batches := make([][2]int, 0, (total+size-1)/size)
+	for start := 0; start < total; start += size {
+		batches = append(batches, [2]int{start, min(start+size, total)})
+	}
+	return batches
+}
+
+func mergeCloneBatchResults(results []cloneAnalyzeResult) cloneAnalyzeResult {
+	if len(results) == 0 {
+		return cloneAnalyzeResult{}
+	}
+	merged := cloneAnalyzeResult{Platform: results[0].Platform, Mode: results[0].Mode}
+	summaries := make([]string, 0, len(results))
+	seenSummary := map[string]bool{}
+	for _, result := range results {
+		if strings.TrimSpace(merged.Title) == "" {
+			merged.Title = strings.TrimSpace(result.Title)
+		}
+		if summary := strings.TrimSpace(result.Summary); summary != "" && !seenSummary[summary] {
+			seenSummary[summary] = true
+			summaries = append(summaries, summary)
+		}
+		merged.Scenes = append(merged.Scenes, result.Scenes...)
+		merged.Copywriting = appendUniqueStrings(merged.Copywriting, result.Copywriting)
+	}
+	if merged.Title == "" {
+		merged.Title = "复刻方案"
+	}
+	for index := range merged.Scenes {
+		merged.Scenes[index].Index = index + 1
+	}
+	merged.Summary = truncateRunes(strings.Join(summaries, "；"), 600)
+	if merged.Copywriting == nil {
+		merged.Copywriting = []string{}
+	}
+	return merged
+}
+
+func (s *Server) analyzeCloneVideoInBatches(
+	ctx context.Context, provider ai.Provider, req *cloneAnalyzeReq, media cloneAnalysisMedia,
+) (cloneAnalyzeResult, error) {
+	batches := cloneAnalysisBatches(len(media.Ranges), cloneAnalysisBatchSize)
+	if len(batches) == 0 {
+		return cloneAnalyzeResult{}, errors.New("原视频没有可分析的分镜")
+	}
+	batchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sem := make(chan struct{}, cloneAnalysisBatchWorkers)
+	results := make([]cloneAnalyzeResult, len(batches))
+	var wait sync.WaitGroup
+	var errOnce sync.Once
+	var firstErr error
+	for batchIndex, batch := range batches {
+		start, end := batch[0], batch[1]
+		wait.Add(1)
+		go func(batchIndex, start, end int) {
+			defer wait.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-batchCtx.Done():
+				return
+			}
+			defer func() { <-sem }()
+
+			references := make([]ai.Reference, 0, (end-start)*2)
+			labels := make([]string, 0, end-start)
+			cursor := 1
+			for index := start; index < end; index++ {
+				frames := media.RangeFrameRefs[index]
+				references = append(references, frames...)
+				switch len(frames) {
+				case 1:
+					labels = append(labels, fmt.Sprintf("参考图 %d", cursor))
+				case 0:
+					labels = append(labels, "")
+				default:
+					labels = append(labels, fmt.Sprintf("参考图 %d–%d（段内按时间顺序排列）", cursor, cursor+len(frames)-1))
+				}
+				cursor += len(frames)
+			}
+			system, prompt := buildCloneSourceVideoBatchPrompt(media, labels, start, end-start)
+			text, err := ai.GenerateTextWithOptions(batchCtx, provider, system, prompt, references, ai.TextOptions{
+				MaxTokens:       cloneAnalysisMaxTokens,
+				DisableThinking: true,
+			})
+			if err != nil {
+				errOnce.Do(func() {
+					firstErr = fmt.Errorf("第 %d 批分镜解析失败：%w", batchIndex+1, err)
+					cancel()
+				})
+				return
+			}
+			parsed, err := parseCloneAnalyzeResult(text, req.Platform, req.Mode, end-start)
+			if err != nil {
+				errOnce.Do(func() {
+					firstErr = fmt.Errorf("第 %d 批分镜结果无法使用：%w", batchIndex+1, err)
+					cancel()
+				})
+				return
+			}
+			for index := range parsed.Scenes {
+				parsed.Scenes[index].Index = start + index + 1
+			}
+			results[batchIndex] = parsed
+		}(batchIndex, start, end)
+	}
+	wait.Wait()
+	if firstErr != nil {
+		return cloneAnalyzeResult{}, firstErr
+	}
+	merged := mergeCloneBatchResults(results)
+	if len(merged.Scenes) != len(media.Ranges) {
+		return cloneAnalyzeResult{}, fmt.Errorf("分批解析返回 %d 段，原方案要求 %d 段，无法保持一一对应", len(merged.Scenes), len(media.Ranges))
+	}
+	return merged, nil
+}
+
 func (s *Server) runCloneAnalysis(
 	ctx context.Context, job models.StudioJob, provider ai.Provider, req *cloneAnalyzeReq,
 ) (cloneAnalyzeResult, error) {
-	media, references, rangeLabels, err := s.resolveCloneAnalysis(ctx, job, req)
-	if err != nil {
-		return cloneAnalyzeResult{}, err
-	}
-	var system, prompt string
-	if req.Mode == "photo" {
-		system, prompt = buildClonePhotoPlanPrompt(*req, media)
-	} else {
-		system, prompt = buildCloneSourceVideoPrompt(media, rangeLabels)
-	}
-	text, err := ai.GenerateText(ctx, provider, system, prompt, references)
+	media, references, _, err := s.resolveCloneAnalysis(ctx, job, req)
 	if err != nil {
 		return cloneAnalyzeResult{}, err
 	}
@@ -574,9 +787,22 @@ func (s *Server) runCloneAnalysis(
 	if req.Mode == "photo" {
 		expected = media.PhotoPageCount
 	}
-	result, err := parseCloneAnalyzeResult(text, req.Platform, req.Mode, expected)
-	if err != nil {
-		return cloneAnalyzeResult{}, err
+	var result cloneAnalyzeResult
+	if req.Mode == "video" {
+		result, err = s.analyzeCloneVideoInBatches(ctx, provider, req, media)
+		if err != nil {
+			return cloneAnalyzeResult{}, err
+		}
+	} else {
+		system, prompt := buildClonePhotoPlanPrompt(*req, media)
+		text, err := ai.GenerateText(ctx, provider, system, prompt, references)
+		if err != nil {
+			return cloneAnalyzeResult{}, err
+		}
+		result, err = parseCloneAnalyzeResult(text, req.Platform, req.Mode, expected)
+		if err != nil {
+			return cloneAnalyzeResult{}, err
+		}
 	}
 	result = mapCloneResultToRanges(result, media)
 	if req.Mode == "photo" {
