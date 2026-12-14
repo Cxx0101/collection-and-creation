@@ -181,6 +181,7 @@ export default function JobsPage() {
   const [status, setStatus] = useState('all')
   const [busyId, setBusyId] = useState<number | null>(null)
   const [inspect, setInspect] = useState<JobRow | null>(null)
+  const [errorRow, setErrorRow] = useState<JobRow | null>(null)
   const [outputRow, setOutputRow] = useState<JobRow | null>(null)
   const [outputData, setOutputData] = useState<JobOutputData | null>(null)
   const [outputLoading, setOutputLoading] = useState(false)
@@ -305,12 +306,20 @@ export default function JobsPage() {
                       </td>
                       <td>
                         <span className={`badge ${badge[1]}`}>{badge[0]}</span>
+                        {row.job.errorMessage ? (
+                          <div className="job-error-brief" title={row.job.errorMessage}>{row.job.errorMessage}</div>
+                        ) : null}
                       </td>
                       <td>
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                           <button type="button" className="btn btn-outline btn-sm" onClick={() => setInspect(row)}>
                             载荷与流水
                           </button>
+                          {row.job.errorMessage ? (
+                            <button type="button" className="btn btn-danger-outline btn-sm" onClick={() => setErrorRow(row)}>
+                              失败原因
+                            </button>
+                          ) : null}
                           {row.job.status === 'succeeded' || row.job.resultCount > 0 ? (
                             <button type="button" className="btn btn-outline btn-sm" onClick={() => void openOutputs(row)}>
                               查看制作数据
@@ -355,6 +364,12 @@ export default function JobsPage() {
               发起账号：<strong>{inspect.user?.phone || `用户 #${inspect.job.ownerUserId}`}</strong> · 模型来源：
               {inspect.job.modelSource === 'custom' ? '用户自有接口（0 积分）' : inspect.job.modelLabel || '平台接口'}
             </div>
+            {inspect.job.errorMessage ? (
+              <div className="job-output-error">
+                <strong>失败原因</strong>
+                <p>{inspect.job.errorMessage}</p>
+              </div>
+            ) : null}
             <pre
               style={{
                 margin: 0,
@@ -388,6 +403,45 @@ export default function JobsPage() {
                 2,
               )}
             </pre>
+          </>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={Boolean(errorRow)}
+        title={`失败原因 · #${errorRow?.job.id ?? ''}`}
+        onClose={() => setErrorRow(null)}
+        footer={
+          <button type="button" className="btn btn-outline" onClick={() => setErrorRow(null)}>
+            关闭
+          </button>
+        }
+      >
+        {errorRow ? (
+          <>
+            <div className="help-text">
+              任务：<strong>{errorRow.job.toolName || errorRow.job.tool}</strong> · 用户：
+              <strong>{errorRow.user?.phone || `用户 #${errorRow.job.ownerUserId}`}</strong> · 时间：
+              {new Date(errorRow.job.createdAt).toLocaleString()}
+            </div>
+            <div className="job-output-error">
+              <strong>任务失败原因</strong>
+              <p>{errorRow.job.errorMessage || '该任务没有记录具体错误信息。'}</p>
+            </div>
+            <div className="help-text">该任务已按规则退回冻结积分，可继续查看载荷与流水核对扣费记录。</div>
+            <div>
+              <button
+                type="button"
+                className="btn btn-outline btn-sm"
+                onClick={() => {
+                  const row = errorRow
+                  setErrorRow(null)
+                  setInspect(row)
+                }}
+              >
+                查看载荷与流水
+              </button>
+            </div>
           </>
         ) : null}
       </Modal>
