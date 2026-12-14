@@ -12,7 +12,7 @@ import { useLocation, useNavigate, useOutletContext } from 'react-router-dom'
 import { api, del, post, put } from '../api'
 import { useApp } from '../AppContext'
 import { Artwork } from '../Artwork'
-import { CloseButton, Modal } from '../components'
+import { CloseButton, ConfirmModal, Modal } from '../components'
 import { COMPARISON_TOOLS, DEFAULT_PROMPTS, STUDIO_TOOLS } from '../data'
 import { ArrowRightIcon, CheckIcon, CloseIcon, CollapseIcon, EyeIcon, LockIcon, PlusIcon, SparkIcon } from '../icons'
 import { Select } from '../Select'
@@ -864,6 +864,7 @@ export default function StudioPage() {
   const [maskTouched, setMaskTouched] = useState(false)
   const [skillsOpen, setSkillsOpen] = useState(false)
   const [skillEdit, setSkillEdit] = useState<Skill | null>(null)
+  const [deleteSkillTarget, setDeleteSkillTarget] = useState<Skill | null>(null)
   const [skillForm, setSkillForm] = useState({ name: '', description: '', content: '' })
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ title: string; detail: string } | null>(null)
@@ -1533,13 +1534,19 @@ export default function StudioPage() {
     }
   }
 
-  const removeSkill = async (skill: Skill) => {
+  const removeSkill = (skill: Skill) => {
     if (skill.builtin) return toast('内置技能不可删除', 'error')
-    if (!window.confirm(`删除技能「${skill.name}」？`)) return
+    setDeleteSkillTarget(skill)
+  }
+
+  const confirmRemoveSkill = async () => {
+    if (!deleteSkillTarget) return
+    const target = deleteSkillTarget
     try {
-      await del(`/skills/${skill.id}`)
-      setSkills((current) => current.filter((item) => item.id !== skill.id))
-      if (String(skill.id) === skillId) setSkillId('')
+      await del(`/skills/${target.id}`)
+      setSkills((current) => current.filter((item) => item.id !== target.id))
+      if (String(target.id) === skillId) setSkillId('')
+      setDeleteSkillTarget(null)
       toast('技能已删除')
     } catch (e) {
       toast(e instanceof Error ? e.message : '技能删除失败', 'error')
@@ -1746,8 +1753,16 @@ export default function StudioPage() {
                 <span>{labels[index] || `参考图 ${index + 1}`}</span>
                 <small className="required">必选</small>
               </div>
-              <div className="param-slot-preview" style={{ cursor: 'pointer' }} onClick={() => openAssetPicker('image')} title="点击更换参考图">
-                <Artwork seed={slot.seed} label={labels[index] || `参考图 ${index + 1}`} sublabel={slot.name} url={slot.url} kind={slot.kind} fit="contain" />
+              <div className="param-slot-preview">
+                <button
+                  type="button"
+                  style={{ width: '100%', height: '100%', display: 'block', padding: 0, background: 'transparent', border: 0 }}
+                  onClick={() => openAssetPicker('image')}
+                  title="点击更换参考图"
+                  aria-label={`更换${labels[index] || `参考图 ${index + 1}`}`}
+                >
+                  <Artwork seed={slot.seed} label={labels[index] || `参考图 ${index + 1}`} sublabel={slot.name} url={slot.url} kind={slot.kind} fit="contain" />
+                </button>
                 <CloseButton onClick={() => removeSlot(slot.id)} label={`移除${labels[index] || '参考图'}`} />
               </div>
               <span className="param-slot-name" title={slot.name}>
@@ -3238,6 +3253,16 @@ export default function StudioPage() {
           ) : null}
         </Modal>
       ) : null}
+
+      <ConfirmModal
+        open={Boolean(deleteSkillTarget)}
+        title="确认删除技能"
+        description={`将删除个人技能「${deleteSkillTarget?.name || ''}」，此操作不可恢复。`}
+        confirmText="确认删除"
+        danger
+        onCancel={() => setDeleteSkillTarget(null)}
+        onConfirm={() => void confirmRemoveSkill()}
+      />
     </section>
   )
 }

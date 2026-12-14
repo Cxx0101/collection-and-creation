@@ -361,17 +361,30 @@ function CloneHistory({ mode, products }: {
   useEffect(() => {
     if (!hasActiveJobs || refreshing || deleting) return
     let stopped = false
-    let timer: number
+    let timer = 0
     const poll = () => {
       timer = window.setTimeout(async () => {
-        await load(page, true)
+        if (stopped) return
+        if (document.visibilityState === 'visible') {
+          await load(page, true)
+        }
         if (!stopped) poll()
       }, 5000)
     }
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !stopped) {
+        window.clearTimeout(timer)
+        void load(page, true).finally(() => {
+          if (!stopped) poll()
+        })
+      }
+    }
     poll()
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       stopped = true
       window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [deleting, hasActiveJobs, load, page, refreshing])
 

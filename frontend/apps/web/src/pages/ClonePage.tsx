@@ -292,6 +292,8 @@ function CloneWorkbench() {
   const [photoCount, setPhotoCount] = useState(saved?.photoCount ?? 0)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [deleteDraft, setDeleteDraft] = useState<CloneDraft | null>(null)
+  const [renameTarget, setRenameTarget] = useState<CloneDraft | null>(null)
+  const [renameTitle, setRenameTitle] = useState('')
   const [confirmDraftLoad, setConfirmDraftLoad] = useState<CloneDraft | null>(null)
   const [draftTitle, setDraftTitle] = useState(saved?.draftTitle || '')
   const [productOpen, setProductOpen] = useState(false)
@@ -846,21 +848,34 @@ function CloneWorkbench() {
     toast('已载入复刻记录，可继续解析或生成', 'success')
   }
 
-  const renameDraft = async (draft: CloneDraft) => {
-    const title = window.prompt('修改草稿标题', draft.title)
-    if (!title?.trim()) return
+  const renameDraft = (draft: CloneDraft) => {
+    setRenameTarget(draft)
+    setRenameTitle(draft.title)
+  }
+
+  const submitRenameDraft = async () => {
+    if (!renameTarget || draftBusyRef.current) return
+    const title = renameTitle.trim()
+    if (!title) {
+      toast('草稿标题不能为空', 'error')
+      return
+    }
+    draftBusyRef.current = true
     try {
-      const row = await put<CloneDraft>(`/clone/drafts/${draft.id}`, {
-        title: title.trim(),
-        sourceUrl: draft.sourceUrl,
-        platform: draft.platform,
-        status: draft.status,
-        seed: draft.seed,
+      const row = await put<CloneDraft>(`/clone/drafts/${renameTarget.id}`, {
+        title,
+        sourceUrl: renameTarget.sourceUrl,
+        platform: renameTarget.platform,
+        status: renameTarget.status,
+        seed: renameTarget.seed,
       })
       setDrafts((current) => current.map((item) => (item.id === row.id ? row : item)))
+      setRenameTarget(null)
       toast('草稿标题已更新', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '草稿更新失败', 'error')
+    } finally {
+      draftBusyRef.current = false
     }
   }
 
@@ -1718,6 +1733,29 @@ function CloneWorkbench() {
             </figure>
           ))}
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(renameTarget)}
+        title="修改草稿标题"
+        onClose={() => setRenameTarget(null)}
+        footer={
+          <>
+            <button type="button" className="btn btn-outline" onClick={() => setRenameTarget(null)}>取消</button>
+            <button type="button" className="btn btn-accent" onClick={() => void submitRenameDraft()}>保存标题</button>
+          </>
+        }
+      >
+        <label className="field">
+          <span className="field-label">草稿标题</span>
+          <input
+            className="input"
+            value={renameTitle}
+            onChange={(event) => setRenameTitle(event.target.value)}
+            placeholder="请输入复刻草稿标题"
+            maxLength={120}
+          />
+        </label>
       </Modal>
 
       <ConfirmModal

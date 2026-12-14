@@ -9,9 +9,15 @@ export function LoadingScreen() {
 export function ToastHost() {
   const { toasts, dismissToast } = useToasts()
   return (
-    <div className="toast-stack" id="toastStack" aria-live="polite">
+    <div className="toast-stack" aria-live="polite">
       {toasts.map((item) => (
-        <button key={item.id} type="button" className={`toast ${item.type === 'default' ? '' : item.type}`} onClick={() => dismissToast(item.id)}>
+        <button
+          key={item.id}
+          type="button"
+          role={item.type === 'error' ? 'alert' : 'status'}
+          className={`toast ${item.type === 'default' ? '' : item.type}`}
+          onClick={() => dismissToast(item.id)}
+        >
           {item.message}
         </button>
       ))}
@@ -48,8 +54,11 @@ export function Modal({
   useEffect(() => {
     if (!open) return
     const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     boxRef.current?.focus()
     return () => {
+      document.body.style.overflow = prevOverflow
       if (active?.isConnected) active.focus()
     }
   }, [open])

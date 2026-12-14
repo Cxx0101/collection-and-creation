@@ -342,10 +342,16 @@ export default function ProvidersPage() {
       <div className="page-head">
         <div>
           <h1 className="page-title">多供应商大模型接入与积分定价</h1>
-          <p className="page-sub">借鉴原项目配置并升级为多实例自由新增/编辑（支持同协议多中转源、拉取模型、能力打标），彻底移除 ComfyUI。</p>
+          <p className="page-sub">统一管理云端大模型供应商实例、密钥配置与积分消费定价规则，支持同协议多节点与远程模型拉取。</p>
         </div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-outline" onClick={() => { if (providers[0]) openModel(providers[0]) }}>
+          <button
+            type="button"
+            className="btn btn-outline"
+            disabled={!providers.length}
+            title={providers.length ? '新增模型积分定价规则' : '请先新增平台大模型供应商'}
+            onClick={() => { if (providers[0]) openModel(providers[0]) }}
+          >
             + 新增定价规则
           </button>
           <button type="button" className="btn btn-accent" onClick={() => openProvider()}>
@@ -417,9 +423,14 @@ export default function ProvidersPage() {
                       删除
                     </button>
                   </div>
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => openProvider(provider)}>
-                    编辑 / 拉取模型
-                  </button>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={() => openModel(provider)}>
+                      + 拉取/添加模型
+                    </button>
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => openProvider(provider)}>
+                      编辑供应商
+                    </button>
+                  </div>
                 </div>
               </article>
             ))}
@@ -438,6 +449,8 @@ export default function ProvidersPage() {
           <button
             type="button"
             className="btn btn-primary btn-sm"
+            disabled={!providers.length}
+            title={providers.length ? '新增模型积分定价' : '请先新增平台大模型供应商'}
             onClick={() => {
               if (providers[0]) openModel(providers[0])
             }}

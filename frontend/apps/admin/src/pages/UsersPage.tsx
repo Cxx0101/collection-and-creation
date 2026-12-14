@@ -37,11 +37,16 @@ export default function UsersPage() {
   const [userEdit, setUserEdit] = useState<AdminUser | null>(null)
   const [userForm, setUserForm] = useState(EMPTY_USER)
   const [creditTarget, setCreditTarget] = useState<AdminUser | null>(null)
-  const [creditForm, setCreditForm] = useState({ delta: 0, note: '' })
+  const [creditForm, setCreditForm] = useState<{ direction: 'add' | 'sub'; amount: string; note: string }>({
+    direction: 'add',
+    amount: '',
+    note: '',
+  })
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null)
   const [resetPassword, setResetPassword] = useState('')
   const [tempPassword, setTempPassword] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null)
+  const [statusTarget, setStatusTarget] = useState<AdminUser | null>(null)
   const [busy, setBusy] = useState(false)
 
   const loadUsers = useCallback(async (signal?: AbortSignal) => {
@@ -157,13 +162,15 @@ export default function UsersPage() {
   }
 
   const adjustCredits = async () => {
-    if (!creditTarget || !creditForm.delta) return toast('请输入非零积分调整值', 'error')
+    const amount = Math.floor(Number(creditForm.amount) || 0)
+    if (!creditTarget || amount <= 0) return toast('请输入大于 0 的积分变动数量', 'error')
+    const delta = creditForm.direction === 'sub' ? -amount : amount
     setBusy(true)
     try {
-      const row = await post<AdminUser>(`/admin/users/${creditTarget.id}/credits`, creditForm)
+      const row = await post<AdminUser>(`/admin/users/${creditTarget.id}/credits`, { delta, note: creditForm.note })
       setUsers((current) => current.map((user) => (user.id === row.id ? row : user)))
       setCreditTarget(null)
-      setCreditForm({ delta: 0, note: '' })
+      setCreditForm({ direction: 'add', amount: '', note: '' })
       toast('用户积分已调整并记录账本', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '积分调整失败', 'error')
@@ -190,6 +197,7 @@ export default function UsersPage() {
   }
 
   const toggleUserStatus = async (target: AdminUser) => {
+    if (busy) return
     const nextStatus = target.status === 'active' ? 'disabled' : 'active'
     setBusy(true)
     try {
@@ -199,6 +207,7 @@ export default function UsersPage() {
         status: nextStatus,
       })
       setUsers((current) => current.map((user) => (user.id === row.id ? row : user)))
+      setStatusTarget(null)
       toast(nextStatus === 'active' ? '用户已启用，会话版本已刷新' : '用户已禁用，旧端已强制下线')
     } catch (error) {
       toast(error instanceof Error ? error.message : '用户状态切换失败', 'error')
@@ -255,6 +264,8 @@ export default function UsersPage() {
             </div>
             <button
               type="button"
+              role="switch"
+              aria-checked={policy.enabled}
               className={`toggle-pill ${policy.enabled ? 'on' : ''}`}
               onClick={() => setPolicy((current) => ({ ...current, enabled: !current.enabled }))}
               aria-label="切换开放注册"
@@ -267,6 +278,8 @@ export default function UsersPage() {
             </div>
             <button
               type="button"
+              role="switch"
+              aria-checked={policy.smsRequired}
               className={`toggle-pill ${policy.smsRequired ? 'on' : ''}`}
               onClick={() => setPolicy((current) => ({ ...current, smsRequired: !current.smsRequired }))}
               aria-label="切换短信验证码"
@@ -323,11 +336,12 @@ export default function UsersPage() {
             className="input"
             style={{ maxWidth: 300 }}
             placeholder="搜索手机号或昵称..."
+            aria-label="搜索手机号或昵称"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
           <span className="help-text">
-            注意：管理员重置密码或禁用账号会立即递增 <code>token_version</code>，服务端校验到版本变化后强制旧端下线。
+            提示：管理员重置密码或禁用账号会立即使该账号在所有旧设备上的登录态失效。
           </span>
         </div>
 
@@ -343,7 +357,7 @@ export default function UsersPage() {
                     <th>可用积分</th>
                     <th>会话版本</th>
                     <th>状态</th>
-                    <th>操作 (CRUD)</th>
+                    <th>操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -367,7 +381,7 @@ export default function UsersPage() {
                             className="btn btn-outline btn-sm"
                             onClick={() => {
                               setCreditTarget(user)
-                              setCreditForm({ delta: 0, note: '' })
+                              setCreditForm({ direction: 'add', amount: '', note: '' })
                             }}
                           >
                             调账
@@ -383,7 +397,15 @@ export default function UsersPage() {
                           >
                             重置密码
                           </button>
-                          <button type="button" className="btn btn-outline btn-sm" onClick={() => void toggleUserStatus(user)} disabled={busy}>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-sm"
+                            onClick={() => {
+                              if (user.status === 'active') setStatusTarget(user)
+                              else void toggleUserStatus(user)
+                            }}
+                            disabled={busy}
+                          >
                             {user.status === 'active' ? '禁用' : '启用'}
                           </button>
                           {user.role !== 'admin' ? (
@@ -520,27 +542,30 @@ export default function UsersPage() {
       <Modal
         open={Boolean(creditTarget)}
         title={`人工积分调账 · ${creditTarget?.nickname || ''}`}
+        busy={busy}
+        closeDisabled={busy}
         onClose={() => setCreditTarget(null)}
         footer={
           <>
-            <button type="button" className="btn btn-outline" onClick={() => setCreditTarget(null)}>取消</button>
+            <button type="button" className="btn btn-outline" onClick={() => setCreditTarget(null)} disabled={busy}>取消</button>
             <button type="button" className="btn btn-accent" onClick={() => void adjustCredits()} disabled={busy}>确认调账</button>
           </>
         }
       >
         <div className="help-text">
-          当前余额：<strong className="tabular">{creditTarget?.credits || 0}</strong> 积分（调账将写入 <code>admin_adjust</code> 不可篡改流水）
+          当前余额：<strong className="tabular">{creditTarget?.credits || 0}</strong> 积分（调账将写入不可篡改的后台人工调账流水）
         </div>
         <div className="grid-2">
           <div className="field">
             <span className="field-label">调账方向</span>
             <Select
               className="select"
-              value={creditForm.delta < 0 ? 'sub' : 'add'}
+              aria-label="调账方向"
+              value={creditForm.direction}
               onChange={(event) =>
                 setCreditForm((current) => ({
                   ...current,
-                  delta: (event.target.value === 'sub' ? -1 : 1) * Math.max(1, Math.abs(current.delta || 200)),
+                  direction: event.target.value === 'sub' ? 'sub' : 'add',
                 }))
               }
             >
@@ -548,21 +573,22 @@ export default function UsersPage() {
               <option value="sub">扣减积分 (-)</option>
             </Select>
           </div>
-          <div className="field">
+          <label className="field">
             <span className="field-label">变动积分数量</span>
             <input
               className="input tabular"
               type="number"
               min={1}
-              value={Math.abs(creditForm.delta) || ''}
+              value={creditForm.amount}
+              placeholder="输入正整数，例如 200"
               onChange={(event) => {
-                const amount = Math.max(0, Number(event.target.value) || 0)
-                setCreditForm((current) => ({ ...current, delta: (current.delta < 0 ? -1 : 1) * amount }))
+                const cleaned = event.target.value.replace(/[^\d]/g, '')
+                setCreditForm((current) => ({ ...current, amount: cleaned }))
               }}
             />
-          </div>
+          </label>
         </div>
-        <div className="field">
+        <label className="field">
           <span className="field-label">操作备注</span>
           <input
             className="input"
@@ -570,31 +596,45 @@ export default function UsersPage() {
             onChange={(event) => setCreditForm((current) => ({ ...current, note: event.target.value }))}
             placeholder="如：客服补偿 / 异常退费"
           />
-        </div>
+        </label>
       </Modal>
 
       <Modal
         open={Boolean(resetTarget)}
         title={`重置密码 · ${resetTarget?.phone || ''}`}
+        busy={busy}
+        closeDisabled={busy}
         onClose={() => {
           setResetTarget(null)
           setTempPassword('')
         }}
         footer={
           tempPassword ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => {
-                setResetTarget(null)
-                setTempPassword('')
-              }}
-            >
-              完成
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(tempPassword)
+                  toast('临时密码已复制到剪贴板', 'success')
+                }}
+              >
+                复制临时密码
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setResetTarget(null)
+                  setTempPassword('')
+                }}
+              >
+                完成
+              </button>
+            </>
           ) : (
             <>
-              <button type="button" className="btn btn-outline" onClick={() => setResetTarget(null)}>取消</button>
+              <button type="button" className="btn btn-outline" onClick={() => setResetTarget(null)} disabled={busy}>取消</button>
               <button type="button" className="btn btn-accent" onClick={() => void resetUserPassword()} disabled={busy}>
                 确认重置并踢出旧会话
               </button>
@@ -629,6 +669,16 @@ export default function UsersPage() {
           </>
         )}
       </Modal>
+
+      <Confirm
+        open={Boolean(statusTarget)}
+        title="确认禁用该账号"
+        description={`禁用用户 ${statusTarget?.phone || ''}（${statusTarget?.nickname || ''}）后，其所有设备上的登录会话将立即失效且无法继续登录。`}
+        confirmText="确认禁用"
+        danger
+        onCancel={() => setStatusTarget(null)}
+        onConfirm={() => statusTarget && void toggleUserStatus(statusTarget)}
+      />
 
       <Confirm
         open={Boolean(deleteTarget)}

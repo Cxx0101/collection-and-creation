@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, post } from '../api'
 import { useAdmin } from '../AppContext'
-import { Empty, Modal } from '../components'
+import { Confirm, Empty, Modal } from '../components'
 import { Select } from '../Select'
 import type { JobOutputAsset, JobOutputData, JobRow } from '../types'
 
 const STATUS_OPTIONS = [
   ['all', '全部状态'],
+  ['queued', '排队中'],
   ['running', '运行中'],
   ['waiting_for_user', '待用户确认'],
   ['succeeded', '已完成'],
@@ -57,7 +58,7 @@ function JobOutputAssetPreview({
   if (asset.kind === 'video') {
     return (
       <div className="job-output-preview job-output-video-preview">
-        <video src={asset.url} controls playsInline preload="metadata" />
+        <video src={asset.url} muted playsInline preload="metadata" />
         <button
           type="button"
           className="job-output-video-open"
@@ -187,9 +188,12 @@ export default function JobsPage() {
   const [outputLoading, setOutputLoading] = useState(false)
   const [outputError, setOutputError] = useState('')
   const [videoAsset, setVideoAsset] = useState<JobOutputAsset | null>(null)
+  const [cancelTarget, setCancelTarget] = useState<JobRow | null>(null)
+  const [loading, setLoading] = useState(true)
   const outputRequest = useRef(0)
 
   const load = useCallback(async (signal?: AbortSignal) => {
+    setLoading(true)
     try {
       const query = status === 'all' ? '' : `?status=${status}`
       const data = await api<JobRow[]>(`/admin/jobs${query}`, signal ? { signal } : undefined)
@@ -197,6 +201,8 @@ export default function JobsPage() {
     } catch (error) {
       if (signal?.aborted) return
       toast(error instanceof Error ? error.message : '任务列表加载失败', 'error')
+    } finally {
+      if (!signal?.aborted) setLoading(false)
     }
   }, [status, toast])
 
@@ -206,8 +212,13 @@ export default function JobsPage() {
     return () => controller.abort()
   }, [load])
 
-  const cancel = async (row: JobRow) => {
-    if (!window.confirm(`强制取消任务 #${row.job.id}？系统将原路全额退回已冻结积分。`)) return
+  const cancel = (row: JobRow) => {
+    setCancelTarget(row)
+  }
+
+  const confirmCancel = async () => {
+    if (!cancelTarget || busyId !== null) return
+    const row = cancelTarget
     setBusyId(row.job.id)
     try {
       await post(`/admin/jobs/${row.job.id}/cancel`)
@@ -218,6 +229,7 @@ export default function JobsPage() {
             : item,
         ),
       )
+      setCancelTarget(null)
       toast('任务已取消，冻结积分已全额退回', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '取消任务失败', 'error')
@@ -260,17 +272,24 @@ export default function JobsPage() {
           <h1 className="page-title">全站任务与积分退费监控</h1>
           <p className="page-sub">审计全站用户异步队列运行态；遇到三方上游卡死任务支持强制取消并原路全额退还冻结积分。</p>
         </div>
-        <Select className="select" style={{ width: 190, height: 40 }} value={status} onChange={(event) => setStatus(event.target.value)}>
-          {STATUS_OPTIONS.map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </Select>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <Select className="select" aria-label="按任务状态筛选" style={{ width: 190, height: 40 }} value={status} onChange={(event) => setStatus(event.target.value)}>
+            {STATUS_OPTIONS.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </Select>
+          <button type="button" className="btn btn-outline" onClick={() => void load()} disabled={loading}>
+            {loading ? '刷新中…' : '刷新'}
+          </button>
+        </div>
       </div>
 
       <div className="card">
-        {jobs.length ? (
+        {loading && !jobs.length ? (
+          <Empty>正在加载任务队列…</Empty>
+        ) : jobs.length ? (
           <div className="table-wrap">
             <table>
               <thead>
@@ -523,7 +542,16 @@ export default function JobsPage() {
               ) : (
                 <div className="job-output-empty">该任务没有生成图片、视频或文档文件。</div>
               )}
-            </section>
+              <Confirm
+        open={Boolean(cancelTarget)}
+        title={`强制取消任务 #${cancelTarget?.job.id ?? ''}`}
+        description="确认强制取消该任务？后台执行会被立即中止，预冻结积分将原路全额退回给用户。"
+        confirmText="确认取消并退分"
+        danger
+        onCancel={() => setCancelTarget(null)}
+        onConfirm={() => void confirmCancel()}
+      />
+    </section>
 
             {(() => {
               const result = recordValue(outputData.params?.result)
@@ -537,7 +565,16 @@ export default function JobsPage() {
                       </div>
                     </div>
                     <div className="job-output-empty">该任务没有额外的结构化结果数据。</div>
-                  </section>
+                    <Confirm
+        open={Boolean(cancelTarget)}
+        title={`强制取消任务 #${cancelTarget?.job.id ?? ''}`}
+        description="确认强制取消该任务？后台执行会被立即中止，预冻结积分将原路全额退回给用户。"
+        confirmText="确认取消并退分"
+        danger
+        onCancel={() => setCancelTarget(null)}
+        onConfirm={() => void confirmCancel()}
+      />
+    </section>
                 )
               }
               return (
@@ -553,7 +590,16 @@ export default function JobsPage() {
                     <summary>查看完整结果 JSON</summary>
                     <pre>{JSON.stringify(result, null, 2)}</pre>
                   </details>
-                </section>
+                  <Confirm
+        open={Boolean(cancelTarget)}
+        title={`强制取消任务 #${cancelTarget?.job.id ?? ''}`}
+        description="确认强制取消该任务？后台执行会被立即中止，预冻结积分将原路全额退回给用户。"
+        confirmText="确认取消并退分"
+        danger
+        onCancel={() => setCancelTarget(null)}
+        onConfirm={() => void confirmCancel()}
+      />
+    </section>
               )
             })()}
           </>
@@ -591,6 +637,15 @@ export default function JobsPage() {
           ) : null}
         </div>
       </Modal>
+      <Confirm
+        open={Boolean(cancelTarget)}
+        title={`强制取消任务 #${cancelTarget?.job.id ?? ''}`}
+        description="确认强制取消该任务？后台执行会被立即中止，预冻结积分将原路全额退回给用户。"
+        confirmText="确认取消并退分"
+        danger
+        onCancel={() => setCancelTarget(null)}
+        onConfirm={() => void confirmCancel()}
+      />
     </section>
   )
 }

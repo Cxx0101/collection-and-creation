@@ -639,7 +639,11 @@ export default function LibraryPage() {
       <Modal wide className="asset-detail-modal" open={Boolean(assetDetail)} title="素材详情" onClose={() => setAssetDetail(null)} footer={
         assetDetail ? (
           <>
-            <button type="button" className="btn btn-danger-outline" onClick={() => void deleteAsset(assetDetail.id)}>
+            <button
+              type="button"
+              className="btn btn-danger-outline"
+              onClick={() => setConfirmDelete({ type: 'asset', id: assetDetail.id, label: assetDetail.name })}
+            >
               删除素材
             </button>
             {assetDetail.url ? (
@@ -656,7 +660,7 @@ export default function LibraryPage() {
             <div className="art-thumb asset-detail-stage" style={{ margin: 0 }}>
               <Artwork seed={assetDetail.seed} label={assetDetail.name} sublabel={`${assetDetail.source} · ${assetDetail.size}`} url={assetDetail.url} kind={assetDetail.kind} fit="contain" />
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 10 }}>
+            <div className="grid-3" style={{ gap: 10 }}>
               <div className="card" style={{ padding: 10 }}>
                 <div className="help-text">类型</div>
                 <strong>{KIND_LABELS[assetDetail.kind] || assetDetail.kind}</strong>

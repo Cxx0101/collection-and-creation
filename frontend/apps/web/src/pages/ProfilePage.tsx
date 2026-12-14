@@ -537,21 +537,21 @@ export default function ProfilePage() {
                 }}
               />
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginTop: 8 }}>
-              <div className="field">
+            <div className="grid-2" style={{ gap: 12, marginTop: 8 }}>
+              <label className="field">
                 <span className="field-label">注册手机号</span>
                 <input className="input tabular" value={maskedPhone} disabled />
-              </div>
-              <div className="field">
+              </label>
+              <label className="field">
                 <span className="field-label">昵称</span>
                 <input className="input" value={nickname} onChange={(event) => setNickname(event.target.value)} />
-              </div>
+              </label>
             </div>
             <div className="field">
               <span className="field-label">修改登录密码</span>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <input className="input" type="password" value={oldPassword} onChange={(event) => setOldPassword(event.target.value)} placeholder="当前密码" />
-                <input className="input" type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="新密码（至少 8 位）" />
+              <div className="grid-2" style={{ gap: 10 }}>
+                <input className="input" type="password" aria-label="当前密码" value={oldPassword} onChange={(event) => setOldPassword(event.target.value)} placeholder="当前密码" />
+                <input className="input" type="password" aria-label="新密码" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="新密码（至少 8 位）" />
               </div>
             </div>
             <div style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 10, padding: '10px 12px', fontSize: 12.5, color: 'var(--muted)' }}>
@@ -585,7 +585,7 @@ export default function ProfilePage() {
                 + 绑定公众号
               </button>
             </div>
-            <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10, padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div style={{ background: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: 10, padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
               <div style={{ fontSize: 12.5, color: '#1E40AF', flex: 1, minWidth: 0, lineHeight: 1.5 }}>
                 <strong>服务器出口公网 IP：</strong>
                 <code className="tabular">{egressIp || '未配置'}</code>
@@ -598,7 +598,7 @@ export default function ProfilePage() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
               {wechats.length ? (
                 wechats.map((wechat) => (
-                  <div key={wechat.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 10, background: 'var(--bg)' }}>
+                  <div key={wechat.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', padding: '10px 12px', border: '1px solid var(--border)', borderRadius: 10, background: 'var(--bg)' }}>
                     <div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <strong>{wechat.accountName}</strong>
@@ -885,12 +885,18 @@ export default function ProfilePage() {
         </section>
         <div className="switch-row">
           <div>
-            <div>
-              <strong>启用配置</strong>
-              <div className="help-text">停用后不会出现在模型下拉框</div>
-            </div>
-            <button type="button" className={`toggle-pill ${providerForm.enabled ? 'on' : ''}`} onClick={() => setProviderForm((current) => ({ ...current, enabled: !current.enabled }))} aria-label="切换自有模型启用" disabled={busy} />
+            <strong>启用配置</strong>
+            <div className="help-text">停用后不会出现在模型下拉框</div>
           </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={providerForm.enabled}
+            className={`toggle-pill ${providerForm.enabled ? 'on' : ''}`}
+            onClick={() => setProviderForm((current) => ({ ...current, enabled: !current.enabled }))}
+            aria-label="切换自有模型启用"
+            disabled={busy}
+          />
         </div>
         <div className="help-text">安全提示：Base URL 指向公网域名；服务端会拒绝回环、内网地址和 HTTP 协议（开发环境例外）。</div>
       </Modal>
@@ -927,7 +933,15 @@ export default function ProfilePage() {
             <strong>启用该公众号</strong>
             <div className="help-text">停用后不会出现在文章推送列表</div>
           </div>
-          <button type="button" className={`toggle-pill ${wechatForm.enabled ? 'on' : ''}`} onClick={() => setWechatForm((current) => ({ ...current, enabled: !current.enabled }))} aria-label="切换公众号启用" />
+          <button
+            type="button"
+            role="switch"
+            aria-checked={wechatForm.enabled}
+            className={`toggle-pill ${wechatForm.enabled ? 'on' : ''}`}
+            onClick={() => setWechatForm((current) => ({ ...current, enabled: !current.enabled }))}
+            aria-label="切换公众号启用"
+            disabled={busy}
+          />
         </div>
       </Modal>
 

@@ -47,10 +47,10 @@ const MOBILE = [
   ['/credits', '套餐支付'],
   ['/providers', '模型定价'],
   ['/collection', 'TikHub'],
-  ['/inspirations', '灵感'],
-  ['/branding', '品牌'],
   ['/storage', '存储'],
   ['/jobs', '任务'],
+  ['/inspirations', '灵感'],
+  ['/branding', '品牌'],
 ]
 
 export default function AdminLayout() {
@@ -67,8 +67,15 @@ export default function AdminLayout() {
     const close = (event: PointerEvent) => {
       if (!userMenuRef.current?.contains(event.target as Node)) setMenuOpen(false)
     }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false)
+    }
     document.addEventListener('pointerdown', close)
-    return () => document.removeEventListener('pointerdown', close)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      window.removeEventListener('keydown', onKeyDown)
+    }
   }, [menuOpen])
 
   useEffect(() => {
@@ -102,6 +109,7 @@ export default function AdminLayout() {
               type="button"
               className="user-chip"
               onClick={() => setMenuOpen((current) => !current)}
+              aria-label="管理员菜单"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
             >

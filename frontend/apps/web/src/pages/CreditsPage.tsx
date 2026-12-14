@@ -385,10 +385,11 @@ export default function CreditsPage() {
                   <button
                     type="button"
                     className={`pay-channel-card alipay ${channel === 'alipay' ? 'selected' : ''}`}
+                    aria-pressed={channel === 'alipay'}
                     onClick={() => setChannel('alipay')}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <span style={{ width: 40, height: 40, borderRadius: 10, background: '#1677FF', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 600, fontSize: 15 }}>支</span>
+                      <span style={{ width: 40, height: 40, borderRadius: 10, background: '#0F5FD6', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 600, fontSize: 15 }}>支</span>
                       <div style={{ textAlign: 'left' }}>
                         <div style={{ fontWeight: 600, fontSize: 14.5 }}>支付宝支付</div>
                         <div className="help-text">支持支付宝 App 扫码 / 网页当面付</div>
@@ -401,10 +402,11 @@ export default function CreditsPage() {
                   <button
                     type="button"
                     className={`pay-channel-card wechat ${channel === 'wechat' ? 'selected' : ''}`}
+                    aria-pressed={channel === 'wechat'}
                     onClick={() => setChannel('wechat')}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                      <span style={{ width: 40, height: 40, borderRadius: 10, background: '#07C160', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 600, fontSize: 15 }}>微</span>
+                      <span style={{ width: 40, height: 40, borderRadius: 10, background: '#067A3D', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 600, fontSize: 15 }}>微</span>
                       <div style={{ textAlign: 'left' }}>
                         <div style={{ fontWeight: 600, fontSize: 14.5 }}>微信支付</div>
                         <div className="help-text">支持微信 Native V3 扫码即时到账</div>

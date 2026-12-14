@@ -38,7 +38,8 @@ export default function OverviewPage() {
   const paymentChannels = stats?.payments?.fyepayEnabled
     ? 2
     : [stats?.payments?.alipayDirectEnabled, stats?.payments?.wechatDirectEnabled].filter(Boolean).length
-  const maxValue = useMemo(() => Math.max(1, ...trend.flatMap((point) => [point.rechargeCents / 100, point.consumedCredits])), [trend])
+  const maxConsumed = useMemo(() => Math.max(1, ...trend.map((point) => point.consumedCredits)), [trend])
+  const maxRecharge = useMemo(() => Math.max(1, ...trend.map((point) => point.rechargeCents / 100)), [trend])
 
   const pageHead = (
     <div className="page-head">
@@ -46,9 +47,21 @@ export default function OverviewPage() {
         <h1 className="page-title">全站运营概览与系统健康</h1>
         <p className="page-sub">非 SaaS 统一治理视图：监控支付宝/微信充值营收、积分消费消耗与 Go Worker 异步任务运行态。</p>
       </div>
-      <span className={`badge ${stats ? 'badge-success' : 'badge-warning'}`}>
-        {stats ? 'API 与数据库已响应' : loadError ? '概览暂不可用' : '正在检查服务状态'}
-      </span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span className={`badge ${stats ? 'badge-success' : loadError ? 'badge-danger' : 'badge-warning'}`}>
+          {stats ? 'API 与数据库已响应' : loadError ? '概览暂不可用' : '正在检查服务状态'}
+        </span>
+        <button
+          type="button"
+          className="btn btn-outline btn-sm"
+          onClick={() => {
+            setLoadError('')
+            setLoadAttempt((current) => current + 1)
+          }}
+        >
+          刷新数据
+        </button>
+      </div>
     </div>
   )
 
@@ -156,26 +169,44 @@ export default function OverviewPage() {
               </div>
             ) : (
               <div style={{ marginTop: 12 }}>
-                <div style={{ height: 250, display: 'flex', alignItems: 'flex-end', gap: 18, padding: '10px 16px 0', borderBottom: '1px solid var(--border)' }}>
-                  {trend.map((point) => (
-                    <div key={point.date} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                      <div style={{ display: 'flex', alignItems: 'flex-end', gap: 5, height: 210, width: '100%', justifyContent: 'center' }}>
-                        <div
-                          title={`积分消耗 ${point.consumedCredits}`}
-                          style={{ width: '32%', minWidth: 8, height: `${Math.max(4, (point.consumedCredits / maxValue) * 200)}px`, background: '#18181B', borderRadius: '5px 5px 0 0' }}
-                        />
-                        <div
-                          title={`充值 ${money(point.rechargeCents)}`}
-                          style={{ width: '32%', minWidth: 8, height: `${Math.max(4, (point.rechargeCents / 100 / maxValue) * 200)}px`, background: 'var(--accent)', borderRadius: '4px 4px 0 0' }}
-                        />
+                <div style={{ height: 256, display: 'flex', alignItems: 'flex-end', gap: 14, padding: '14px 12px 0', borderBottom: '1px solid var(--border)' }}>
+                  {trend.map((point) => {
+                    const consumedHeight = point.consumedCredits > 0 ? Math.max(8, (point.consumedCredits / maxConsumed) * 185) : 4
+                    const rechargeHeight = point.rechargeCents > 0 ? Math.max(8, ((point.rechargeCents / 100) / maxRecharge) * 185) : 4
+                    return (
+                      <div
+                        key={point.date}
+                        style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5, minWidth: 0 }}
+                        aria-label={`${point.date} 积分消耗 ${point.consumedCredits}，充值 ${money(point.rechargeCents)}`}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'flex-end', gap: 5, height: 208, width: '100%', justifyContent: 'center' }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, width: '40%' }}>
+                            <span className="help-text tabular" style={{ fontSize: 10.5, lineHeight: 1 }}>
+                              {point.consumedCredits > 0 ? point.consumedCredits.toLocaleString() : ''}
+                            </span>
+                            <div
+                              title={`积分消耗 ${point.consumedCredits}`}
+                              style={{ width: '100%', minWidth: 8, height: `${consumedHeight}px`, background: 'var(--primary)', borderRadius: '5px 5px 0 0' }}
+                            />
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3, width: '40%' }}>
+                            <span className="help-text tabular" style={{ fontSize: 10.5, lineHeight: 1 }}>
+                              {point.rechargeCents > 0 ? `¥${(point.rechargeCents / 100).toFixed(0)}` : ''}
+                            </span>
+                            <div
+                              title={`充值 ${money(point.rechargeCents)}`}
+                              style={{ width: '100%', minWidth: 8, height: `${rechargeHeight}px`, background: 'var(--accent)', borderRadius: '4px 4px 0 0' }}
+                            />
+                          </div>
+                        </div>
+                        <span className="help-text tabular">{point.label}</span>
                       </div>
-                      <span className="help-text tabular">{point.label}</span>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'center', gap: 18, marginTop: 10 }}>
-                  <span className="help-text"><span style={{ display: 'inline-block', width: 8, height: 8, background: '#18181B', borderRadius: 2, marginRight: 6 }} />积分消耗</span>
-                  <span className="help-text"><span style={{ display: 'inline-block', width: 8, height: 8, background: 'var(--accent)', borderRadius: 2, marginRight: 6 }} />充值实收（¥）</span>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: 18, marginTop: 10, flexWrap: 'wrap' }}>
+                  <span className="help-text"><span style={{ display: 'inline-block', width: 8, height: 8, background: 'var(--primary)', borderRadius: 2, marginRight: 6 }} />积分消耗（独立比例）</span>
+                  <span className="help-text"><span style={{ display: 'inline-block', width: 8, height: 8, background: 'var(--accent)', borderRadius: 2, marginRight: 6 }} />充值实收 ¥（独立比例）</span>
                 </div>
               </div>
             )}

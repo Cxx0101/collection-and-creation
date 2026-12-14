@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { useAdminToasts } from './AppContext'
 
 export function ToastHost() {
@@ -6,7 +6,13 @@ export function ToastHost() {
   return (
     <div className="toast-stack" aria-live="polite">
       {toasts.map((item) => (
-        <button key={item.id} type="button" className={`toast ${item.type === 'default' ? '' : item.type}`} onClick={() => dismiss(item.id)}>
+        <button
+          key={item.id}
+          type="button"
+          role={item.type === 'error' ? 'alert' : 'status'}
+          className={`toast ${item.type === 'default' ? '' : item.type}`}
+          onClick={() => dismiss(item.id)}
+        >
           {item.message}
         </button>
       ))}
@@ -34,12 +40,25 @@ export function Modal({
   busy?: boolean
 }) {
   const dialog = useRef<HTMLDivElement>(null)
+  const locked = closeDisabled || busy
+
+  useEffect(() => {
+    if (!open) return
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    dialog.current?.focus()
+    return () => {
+      document.body.style.overflow = prevOverflow
+      if (previous?.isConnected) previous.focus()
+    }
+  }, [open])
+
   useLayoutEffect(() => {
     if (open && busy) dialog.current?.focus()
   }, [open, busy])
 
   if (!open) return null
-  const locked = closeDisabled || busy
   return (
     <div
       ref={dialog}
@@ -47,7 +66,32 @@ export function Modal({
       className="modal-backdrop open"
       onClick={(event) => !locked && event.target === event.currentTarget && onClose()}
       onKeyDown={(event) => {
-        if (busy && (event.key === 'Tab' || event.key === 'Escape')) event.preventDefault()
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!locked) onClose()
+          return
+        }
+        if (busy && event.key === 'Tab') {
+          event.preventDefault()
+          return
+        }
+        if (event.key === 'Tab') {
+          const box = event.currentTarget
+          const controls = Array.from(
+            box.querySelectorAll<HTMLElement>(
+              'button, a[href], input, textarea, select, summary, [tabindex]',
+            ),
+          ).filter((el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.getClientRects().length > 0)
+          const first = controls[0]
+          const last = controls[controls.length - 1]
+          const active = document.activeElement
+          if (!first || !active || !controls.includes(active as HTMLElement) || active === (event.shiftKey ? first : last)) {
+            event.preventDefault()
+            const target = (event.shiftKey ? last : first) ?? box
+            target.focus()
+          }
+        }
       }}
       role="dialog"
       aria-modal="true"
@@ -73,6 +117,7 @@ export function Confirm({
   description,
   confirmText = '确认删除',
   danger = true,
+  busy = false,
   onCancel,
   onConfirm,
 }: {
@@ -81,6 +126,7 @@ export function Confirm({
   description: ReactNode
   confirmText?: string
   danger?: boolean
+  busy?: boolean
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -88,14 +134,21 @@ export function Confirm({
     <Modal
       open={open}
       title={title}
+      busy={busy}
+      closeDisabled={busy}
       onClose={onCancel}
       footer={
         <>
-          <button type="button" className="btn btn-outline" onClick={onCancel}>
+          <button type="button" className="btn btn-outline" onClick={onCancel} disabled={busy}>
             取消
           </button>
-          <button type="button" className={`btn ${danger ? 'btn-danger-outline' : 'btn-primary'}`} onClick={onConfirm}>
-            {confirmText}
+          <button
+            type="button"
+            className={`btn ${danger ? 'btn-danger-outline' : 'btn-primary'}`}
+            onClick={onConfirm}
+            disabled={busy}
+          >
+            {busy ? '处理中…' : confirmText}
           </button>
         </>
       }

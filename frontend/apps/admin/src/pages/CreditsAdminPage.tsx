@@ -35,7 +35,10 @@ export default function CreditsAdminPage() {
   const [packageEdit, setPackageEdit] = useState<CreditPackage | null>(null)
   const [packageForm, setPackageForm] = useState(EMPTY_PACKAGE)
   const [deletePackage, setDeletePackage] = useState<CreditPackage | null>(null)
+  const [markPaidTarget, setMarkPaidTarget] = useState<OrderRow | null>(null)
+  const [markPaidTradeNo, setMarkPaidTradeNo] = useState('')
   const [orderStatus, setOrderStatus] = useState('all')
+  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [paymentForm, setPaymentForm] = useState({
     alipayEnabled: false,
@@ -59,6 +62,7 @@ export default function CreditsAdminPage() {
   })
 
   const load = useCallback(async () => {
+    setLoading(true)
     try {
       const [packageList, settingsData, ordersData] = await Promise.all([
         api<CreditPackage[]>('/admin/packages'),
@@ -90,6 +94,8 @@ export default function CreditsAdminPage() {
       })
     } catch (error) {
       toast(error instanceof Error ? error.message : '商业化数据加载失败', 'error')
+    } finally {
+      setLoading(false)
     }
   }, [toast])
 
@@ -221,22 +227,25 @@ export default function CreditsAdminPage() {
     }
   }
 
-  const markPaid = async (row: OrderRow) => {
-    if (busy) return
-    const tradeNo = window.prompt(
-      `人工核销订单 ${row.order.orderNo}：请先在支付渠道后台核实到账，然后粘贴该笔支付的真实交易号。`,
-      row.order.externalTradeNo || '',
-    )
-    if (tradeNo === null) return
-    if (!tradeNo.trim()) {
+  const markPaid = (row: OrderRow) => {
+    setMarkPaidTarget(row)
+    setMarkPaidTradeNo(row.order.externalTradeNo || '')
+  }
+
+  const submitMarkPaid = async () => {
+    if (!markPaidTarget || busy) return
+    const tradeNo = markPaidTradeNo.trim()
+    if (!tradeNo) {
       toast('必须填写真实支付交易号才能核销入账', 'error')
       return
     }
     setBusy(true)
     try {
-      await post(`/admin/orders/${row.order.id}/mark-paid`, { tradeNo: tradeNo.trim() })
+      await post(`/admin/orders/${markPaidTarget.order.id}/mark-paid`, { tradeNo })
       const nextOrders = await api<OrderRow[]>('/admin/orders')
       setOrders(nextOrders)
+      setMarkPaidTarget(null)
+      setMarkPaidTradeNo('')
       toast('订单已核销并完成积分入账', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '订单核销失败', 'error')
@@ -595,6 +604,42 @@ export default function CreditsAdminPage() {
             <button type="button" className={`toggle-pill ${packageForm.enabled ? 'on' : ''}`} onClick={() => setPackageForm((current) => ({ ...current, enabled: !current.enabled }))} aria-label="切换套餐上架" />
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(markPaidTarget)}
+        title={`人工核销补单 · ${markPaidTarget?.order.orderNo || ''}`}
+        busy={busy}
+        closeDisabled={busy}
+        onClose={() => setMarkPaidTarget(null)}
+        footer={
+          <>
+            <button type="button" className="btn btn-outline" onClick={() => setMarkPaidTarget(null)} disabled={busy}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => void submitMarkPaid()} disabled={busy}>
+              {busy ? '核销中…' : '确认核销并入账'}
+            </button>
+          </>
+        }
+      >
+        {markPaidTarget ? (
+          <>
+            <div className="help-text">
+              订单金额：<strong className="tabular">{money(markPaidTarget.order.amountCents)}</strong> · 预计入账：
+              <strong className="tabular">{(markPaidTarget.order.credits + markPaidTarget.order.bonusCredits).toLocaleString()}</strong> 积分
+            </div>
+            <label className="field">
+              <span className="field-label">支付渠道真实交易号</span>
+              <input
+                className="input tabular"
+                value={markPaidTradeNo}
+                onChange={(event) => setMarkPaidTradeNo(event.target.value)}
+                placeholder="请先在支付渠道后台核实到账后粘贴交易号"
+              />
+            </label>
+          </>
+        ) : null}
       </Modal>
 
       <Confirm

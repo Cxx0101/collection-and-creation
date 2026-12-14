@@ -213,19 +213,20 @@ func (s *Server) PublicInspirationMedia(c *gin.Context) {
 			FailWithError(c, http.StatusServiceUnavailable, "作品媒体暂时不可用", err)
 			return
 		}
-		if row.PublishedAt != nil {
-			c.Header("Cache-Control", "public, max-age=3600")
-		} else {
-			c.Header("Cache-Control", "private, no-store")
-		}
 		if engine.Provider() != "local" {
-			signed, err := engine.SignedURL(ctx, media.Key, 5*time.Minute)
+			c.Header("Cache-Control", "private, no-store")
+			signed, err := engine.SignedURL(ctx, media.Key, 15*time.Minute)
 			if err != nil {
 				FailWithError(c, http.StatusServiceUnavailable, "作品媒体暂时不可用", err)
 				return
 			}
 			c.Redirect(http.StatusTemporaryRedirect, signed)
 			return
+		}
+		if row.PublishedAt != nil {
+			c.Header("Cache-Control", "public, max-age=3600")
+		} else {
+			c.Header("Cache-Control", "private, no-store")
 		}
 		reader, err := engine.Open(ctx, media.Key)
 		if err != nil {

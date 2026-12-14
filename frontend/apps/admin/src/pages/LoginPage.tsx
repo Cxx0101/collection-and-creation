@@ -6,7 +6,7 @@ import { ShieldIcon } from '../icons'
 import type { AdminUser } from '../types'
 
 export default function LoginPage() {
-  const { login, toast } = useAdmin()
+  const { login, branding, toast } = useAdmin()
   const navigate = useNavigate()
   const [phone, setPhone] = useState('')
   const [password, setPassword] = useState('')
@@ -58,15 +58,15 @@ export default function LoginPage() {
             <ShieldIcon size={19} />
           </span>
           <div className="admin-login-brandcopy">
-            <span className="admin-login-product">SparkStudio</span>
+            <span className="admin-login-product">{branding?.name || 'SparkStudio'}</span>
             <h2>管理员登录</h2>
           </div>
         </div>
-        {error ? <div className="admin-login-error">{error}</div> : null}
+        {error ? <div className="admin-login-error" role="alert">{error}</div> : null}
         <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <label className="field">
             <span className="field-label">管理员手机号</span>
-            <input className="input tabular" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="请输入管理员手机号" maxLength={11} autoComplete="username" />
+            <input className="input tabular" type="tel" inputMode="numeric" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="请输入管理员手机号" maxLength={11} autoComplete="username" />
           </label>
           <label className="field">
             <span className="field-label">登录密码</span>

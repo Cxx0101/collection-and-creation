@@ -115,7 +115,14 @@ export default function CollectionPage() {
               <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>TikHub 上游网关与代理</h2>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className={`badge ${enabled ? 'badge-success' : 'badge-warning'}`}>{enabled ? '已启用' : '未启用'}</span>
-                <button type="button" className={`toggle-pill ${enabled ? 'on' : ''}`} onClick={() => setEnabled((current) => !current)} aria-label="切换 TikHub 启用" />
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  className={`toggle-pill ${enabled ? 'on' : ''}`}
+                  onClick={() => setEnabled((current) => !current)}
+                  aria-label="切换 TikHub 启用"
+                />
               </div>
             </div>
             <div className="field">
@@ -159,7 +166,7 @@ export default function CollectionPage() {
                   <div className="help-text">{hint}</div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <input className="input tabular" style={{ width: 90, height: 34 }} type="number" min={1} value={pricing[key] ?? 10} onChange={(event) => setPricing((current) => ({ ...current, [key]: Number(event.target.value) }))} />
+                  <input className="input tabular" style={{ width: 90, height: 34 }} type="number" min={1} aria-label={`${label}每页积分`} value={pricing[key] ?? 10} onChange={(event) => setPricing((current) => ({ ...current, [key]: Number(event.target.value) }))} />
                   <span className="help-text">积分/页</span>
                 </div>
               </div>
@@ -184,16 +191,17 @@ export default function CollectionPage() {
             ['saves', '收藏权重 (saves)'],
             ['shares', '分享权重 (shares)'],
           ].map(([key, label]) => (
-            <div className="field" key={key}>
+            <label className="field" key={key}>
               <span className="field-label">{label}</span>
               <input
                 className="input tabular"
                 type="number"
+                min={0}
                 step="0.1"
                 value={weights[key as keyof typeof weights]}
-                onChange={(event) => setWeights((current) => ({ ...current, [key]: Number(event.target.value) }))}
+                onChange={(event) => setWeights((current) => ({ ...current, [key]: Math.max(0, Number(event.target.value) || 0) }))}
               />
-            </div>
+            </label>
           ))}
         </div>
         <div className="help-text">
@@ -219,7 +227,7 @@ export default function CollectionPage() {
           <div className="switch-row">
             <div>
               <strong>数据隔离</strong>
-              <div className="help-text">批次、条目与关键词全部带 owner_user_id，只允许本人查询和删除。</div>
+              <div className="help-text">批次、条目与关键词均按账号严格隔离，仅允许本人查询和删除。</div>
             </div>
           </div>
         </div>

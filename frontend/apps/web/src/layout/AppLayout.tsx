@@ -34,6 +34,7 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
   const [jobs, setJobs] = useState<StudioJob[]>([])
   const [deleteJob, setDeleteJob] = useState<StudioJob | null>(null)
   const [deletingJob, setDeletingJob] = useState(false)
+  const drawerPanelRef = useRef<HTMLDivElement>(null)
   const completedRef = useRef<Set<number> | null>(null)
 
   const loadJobs = useCallback(async (signal?: AbortSignal) => {
@@ -114,11 +115,19 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
 
   useEffect(() => {
     if (!drawerOpen) return
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    drawerPanelRef.current?.focus()
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !deleteJob) setDrawerOpen(false)
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = prevOverflow
+      window.removeEventListener('keydown', onKeyDown)
+      if (previous?.isConnected) previous.focus()
+    }
   }, [drawerOpen, deleteJob])
 
   const openTasks = useCallback(() => setDrawerOpen(true), [])
@@ -222,7 +231,7 @@ export default function AppLayout({ children }: { children?: ReactNode }) {
 
       {drawerOpen ? (
         <div className="drawer-backdrop open" onClick={(event) => event.target === event.currentTarget && setDrawerOpen(false)} role="presentation">
-          <div className="drawer-panel" role="dialog" aria-modal="true" aria-label="异步任务与积分冻结状态">
+          <div ref={drawerPanelRef} tabIndex={-1} className="drawer-panel" role="dialog" aria-modal="true" aria-label="异步任务与积分冻结状态">
             <div className="modal-head">
               <h3>异步任务与积分冻结状态</h3>
               <button type="button" className="btn btn-outline btn-sm" onClick={() => setDrawerOpen(false)} aria-label="关闭异步任务面板">

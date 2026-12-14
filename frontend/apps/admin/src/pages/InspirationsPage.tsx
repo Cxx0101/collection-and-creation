@@ -659,7 +659,7 @@ export default function InspirationsPage() {
                 <span className="help-text tabular">{editing.prompt.length} / 4000</span>
               </span>
               <textarea
-                className="input"
+                className="textarea"
                 rows={5}
                 maxLength={4000}
                 value={editing.prompt}
@@ -806,7 +806,7 @@ export default function InspirationsPage() {
               <span className="help-text tabular">{policyDraft.content.length} / 8000</span>
             </span>
             <textarea
-              className="input"
+              className="textarea"
               rows={12}
               maxLength={8000}
               value={policyDraft.content}
@@ -850,7 +850,7 @@ export default function InspirationsPage() {
           <label className="field">
             <span className="field-label">{reviewAction === 'approve' ? '审核备注（选填）' : '驳回原因（选填）'}</span>
             <textarea
-              className="input"
+              className="textarea"
               rows={4}
               maxLength={255}
               value={reviewNote}

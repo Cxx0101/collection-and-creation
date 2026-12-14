@@ -923,12 +923,15 @@ button.user-chip:hover {
   .admin-login-pane { min-height: 100vh; border-left: none; }
 }
 
+@media (max-width: 860px) {
+  .topbar-actions > .btn { display: none; }
+}
+
 @media (max-width: 760px) {
   .admin-login-pane { padding: 26px 20px; }
   .admin-login-pane .input { height: 44px; }
   .admin-login-pane .btn { min-height: 44px; }
   .topbar .badge { display: none; }
-  .topbar-actions > .btn { display: none; }
-  .user-chip span:last-child { display: none; }
+  .user-chip span:nth-child(2) { display: none; }
   .remote-model-toolbar { flex-direction: column; align-items: stretch; }
 }

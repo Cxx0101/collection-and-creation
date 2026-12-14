@@ -20,6 +20,14 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
   const [nickname, setNickname] = useState('')
   const [code, setCode] = useState('')
   const [loading, setLoading] = useState(false)
+  const [sendingCode, setSendingCode] = useState(false)
+  const [cooldown, setCooldown] = useState(0)
+
+  useEffect(() => {
+    if (cooldown <= 0) return
+    const timer = window.setTimeout(() => setCooldown((current) => Math.max(0, current - 1)), 1000)
+    return () => window.clearTimeout(timer)
+  }, [cooldown])
   const [error, setError] = useState('')
   const [codeHint, setCodeHint] = useState('')
   const phoneRef = useRef<HTMLInputElement>(null)
@@ -85,15 +93,20 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
   }
 
   const sendCode = async () => {
+    if (sendingCode || cooldown > 0) return
     setError('')
+    setSendingCode(true)
     try {
       const data = await post<{ sent: boolean; devCode?: string; note?: string }>('/auth/send-code', { phone: phone.trim(), scene: 'register' })
       setCodeHint(data.devCode ? `开发环境验证码：${data.devCode}` : data.note || '验证码已发送')
+      setCooldown(60)
       toast('验证码已发送', 'success')
     } catch (e) {
       const message = e instanceof Error ? e.message : '验证码发送失败'
       setError(message)
       focusErrorField(message)
+    } finally {
+      setSendingCode(false)
     }
   }
 
@@ -171,12 +184,12 @@ export default function AuthPage({ mode }: { mode: AuthMode }) {
               <label className="field">
                 <span className="field-label">
                   <span>短信验证码</span>
-                  <button type="button" className="text-button" onClick={sendCode}>
-                    获取验证码
+                  <button type="button" className="text-button" onClick={sendCode} disabled={sendingCode || cooldown > 0}>
+                    {sendingCode ? '发送中…' : cooldown > 0 ? `${cooldown}s 后重试` : '获取验证码'}
                   </button>
                 </span>
-                <input ref={codeRef} className="input tabular" value={code} onChange={(event) => setCode(event.target.value)} placeholder="6 位验证码" maxLength={6} />
-                {codeHint ? <span className="help-text" style={{ color: 'var(--success)' }}>{codeHint}</span> : null}
+                <input ref={codeRef} className="input tabular" inputMode="numeric" value={code} onChange={(event) => setCode(event.target.value)} placeholder="6 位验证码" maxLength={6} />
+                {codeHint ? <span className="help-text" role="status" style={{ color: 'var(--success)' }}>{codeHint}</span> : null}
               </label>
             ) : null}
 
