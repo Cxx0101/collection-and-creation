@@ -173,7 +173,7 @@ func (s *Server) Seed() error {
 		txs := []models.CreditTransaction{
 			{UserID: demo.ID, Kind: "recharge", BizType: "payment_order", BizID: "seed-1", DeltaAvailable: 1000, BalanceAfter: 1000, Note: "支付宝充值 1000 积分", CreatedAt: now.AddDate(0, 0, -6)},
 			{UserID: demo.ID, Kind: "recharge", BizType: "payment_order", BizID: "seed-2", DeltaAvailable: 1500, BalanceAfter: 2500, Note: "微信充值 1500 积分", CreatedAt: now.AddDate(0, 0, -3)},
-			{UserID: demo.ID, Kind: "settle", BizType: "tikhub_collect", BizID: fmt.Sprint(batch.ID), DeltaAvailable: -20, DeltaConsumed: 20, BalanceAfter: 2480, Note: "TikHub 采集 2 页", CreatedAt: now.Add(-2 * time.Hour)},
+			{UserID: demo.ID, Kind: "settle", BizType: "tikhub_collect", BizID: fmt.Sprint(batch.ID), DeltaAvailable: -20, DeltaConsumed: 20, BalanceAfter: 2480, Note: "系统采集 2 页", CreatedAt: now.Add(-2 * time.Hour)},
 			{UserID: demo.ID, Kind: "settle", BizType: "image_generate", BizID: "seed-job-1", DeltaAvailable: -72, DeltaConsumed: 72, BalanceAfter: 2408, Note: "服装套图 6 张", CreatedAt: now.Add(-90 * time.Minute)},
 		}
 		s.DB.Create(&txs)
@@ -183,7 +183,7 @@ func (s *Server) Seed() error {
 	s.DB.Model(&models.CreditPackage{}).Count(&pkgCount)
 	if pkgCount == 0 {
 		s.DB.Create(&[]models.CreditPackage{
-			{Name: "轻量体验包", BadgeText: "新手首选", Description: "适合体验 TikHub 采集与单张 AI 生图创作", PriceCents: 1900, Credits: 200, BonusCredits: 20, SortOrder: 1, Enabled: true},
+			{Name: "轻量体验包", BadgeText: "新手首选", Description: "适合体验系统采集与单张 AI 生图创作", PriceCents: 1900, Credits: 200, BonusCredits: 20, SortOrder: 1, Enabled: true},
 			{Name: "创作者标准包", BadgeText: "最受欢迎", Description: "覆盖约 60 次采集翻页或 40 次视频/套图生成", PriceCents: 4900, Credits: 600, BonusCredits: 100, SortOrder: 2, Enabled: true},
 			{Name: "爆款团队包", BadgeText: "高性价比", Description: "高频视频复刻、POD 服装套图与自动化计划首选", PriceCents: 9900, Credits: 1400, BonusCredits: 300, SortOrder: 3, Enabled: true},
 			{Name: "旗舰创作包", BadgeText: "赠送最多", Description: "全平台大模型高频调用与大批量流水线专属", PriceCents: 29900, Credits: 4500, BonusCredits: 1200, SortOrder: 4, Enabled: true},
@@ -308,7 +308,7 @@ func (s *Server) upgradeLegacyDemoPackages() error {
 		}
 	}
 	defaults := []models.CreditPackage{
-		{Name: "轻量体验包", BadgeText: "新手首选", Description: "适合体验 TikHub 采集与单张 AI 生图创作", PriceCents: 1900, Credits: 200, BonusCredits: 20, SortOrder: 1, Enabled: true},
+		{Name: "轻量体验包", BadgeText: "新手首选", Description: "适合体验系统采集与单张 AI 生图创作", PriceCents: 1900, Credits: 200, BonusCredits: 20, SortOrder: 1, Enabled: true},
 		{Name: "创作者标准包", BadgeText: "最受欢迎", Description: "覆盖约 60 次采集翻页或 40 次视频/套图生成", PriceCents: 4900, Credits: 600, BonusCredits: 100, SortOrder: 2, Enabled: true},
 		{Name: "爆款团队包", BadgeText: "高性价比", Description: "高频视频复刻、POD 服装套图与自动化计划首选", PriceCents: 9900, Credits: 1400, BonusCredits: 300, SortOrder: 3, Enabled: true},
 		{Name: "旗舰创作包", BadgeText: "赠送最多", Description: "全平台大模型高频调用与大批量流水线专属", PriceCents: 29900, Credits: 4500, BonusCredits: 1200, SortOrder: 4, Enabled: true},

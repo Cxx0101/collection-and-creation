@@ -1228,19 +1228,19 @@ func (s *Server) AdminTestStorage(c *gin.Context) {
 func (s *Server) AdminGetTikhub(c *gin.Context) {
 	var row models.TikhubConfig
 	if err := s.DB.First(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		FailWithError(c, http.StatusServiceUnavailable, "读取 TikHub 配置失败", err)
+		FailWithError(c, http.StatusServiceUnavailable, "读取系统采集配置失败", err)
 		return
 	}
 	var platformPricing, heatWeights interface{}
 	if row.PlatformPricingJSON != "" {
 		if err := json.Unmarshal([]byte(row.PlatformPricingJSON), &platformPricing); err != nil {
-			FailWithError(c, http.StatusInternalServerError, "TikHub 平台计价配置损坏", err)
+			FailWithError(c, http.StatusInternalServerError, "系统采集平台计价配置损坏", err)
 			return
 		}
 	}
 	if row.HeatWeightsJSON != "" {
 		if err := json.Unmarshal([]byte(row.HeatWeightsJSON), &heatWeights); err != nil {
-			FailWithError(c, http.StatusInternalServerError, "TikHub 热度权重配置损坏", err)
+			FailWithError(c, http.StatusInternalServerError, "系统采集热度权重配置损坏", err)
 			return
 		}
 	}
@@ -1265,11 +1265,11 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 		Enabled          bool               `json:"enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		FailBind(c, err, "TikHub 配置请求参数格式错误")
+		FailBind(c, err, "系统采集配置请求参数格式错误")
 		return
 	}
 	if strings.TrimSpace(req.BaseURL) == "" {
-		Fail(c, 400, "TikHub Base URL 不能为空")
+		Fail(c, 400, "系统采集 Base URL 不能为空")
 		return
 	}
 	if err := validateTikhubPricing(req.PlatformPricing, req.CreditsPerPage); err != nil {
@@ -1294,11 +1294,11 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 	}
 	var row models.TikhubConfig
 	if err := s.DB.First(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		FailWithError(c, http.StatusServiceUnavailable, "无法读取 TikHub 配置", err)
+		FailWithError(c, http.StatusServiceUnavailable, "无法读取系统采集配置", err)
 		return
 	}
 	if req.Enabled && strings.TrimSpace(req.APIKey) == "" && row.APIKey == "" {
-		Fail(c, 400, "启用 TikHub 前必须配置 API Key")
+		Fail(c, 400, "启用系统采集前必须配置 API Key")
 		return
 	}
 	row.BaseURL = baseURL
@@ -1309,7 +1309,7 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 	if strings.TrimSpace(req.APIKey) != "" && !strings.HasPrefix(req.APIKey, "****") && strings.TrimSpace(req.APIKey) != decryptSecret(row.APIKey) {
 		encrypted, err := encryptSecret(strings.TrimSpace(req.APIKey))
 		if err != nil {
-			FailWithError(c, 500, "TikHub 密钥加密失败", err)
+			FailWithError(c, 500, "系统采集密钥加密失败", err)
 			return
 		}
 		row.APIKey = encrypted
@@ -1317,7 +1317,7 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 	if req.PlatformPricing != nil {
 		data, err := json.Marshal(req.PlatformPricing)
 		if err != nil {
-			FailWithError(c, 400, "TikHub 平台计价配置无法序列化", err)
+			FailWithError(c, 400, "系统采集平台计价配置无法序列化", err)
 			return
 		}
 		row.PlatformPricingJSON = string(data)
@@ -1325,13 +1325,13 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 	if req.HeatWeights != nil {
 		data, err := json.Marshal(req.HeatWeights)
 		if err != nil {
-			FailWithError(c, 400, "TikHub 热度权重配置无法序列化", err)
+			FailWithError(c, 400, "系统采集热度权重配置无法序列化", err)
 			return
 		}
 		row.HeatWeightsJSON = string(data)
 	}
 	if err := s.DB.Save(&row).Error; err != nil {
-		FailWithError(c, 500, "TikHub 配置保存失败", err)
+		FailWithError(c, 500, "系统采集配置保存失败", err)
 		return
 	}
 	OK(c, gin.H{"saved": true})
@@ -1340,11 +1340,11 @@ func (s *Server) AdminUpdateTikhub(c *gin.Context) {
 func (s *Server) AdminTestTikhub(c *gin.Context) {
 	var row models.TikhubConfig
 	if err := s.DB.First(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		FailWithError(c, http.StatusServiceUnavailable, "读取 TikHub 配置失败", err)
+		FailWithError(c, http.StatusServiceUnavailable, "读取系统采集配置失败", err)
 		return
 	}
 	if row.BaseURL == "" {
-		OK(c, gin.H{"ok": false, "message": "尚未配置 TikHub Base URL"})
+		OK(c, gin.H{"ok": false, "message": "尚未配置系统采集 Base URL"})
 		return
 	}
 	client, err := tikhub.New(tikhub.Config{BaseURL: row.BaseURL, APIKey: decryptSecret(row.APIKey), ProxyURL: row.ProxyURL})
@@ -1358,7 +1358,7 @@ func (s *Server) AdminTestTikhub(c *gin.Context) {
 		OK(c, gin.H{"ok": false, "message": "连接失败：" + err.Error(), "latencyMs": time.Since(start).Milliseconds()})
 		return
 	}
-	OK(c, gin.H{"ok": true, "latencyMs": time.Since(start).Milliseconds(), "message": "TikHub 网关响应正常"})
+	OK(c, gin.H{"ok": true, "latencyMs": time.Since(start).Milliseconds(), "message": "系统采集网关响应正常"})
 }
 
 func (s *Server) AdminListJobs(c *gin.Context) {

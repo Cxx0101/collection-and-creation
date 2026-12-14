@@ -76,7 +76,7 @@ func (s *Server) workflowCredits(userID uint, settings workflowSettings, checkCh
 		var config models.TikhubConfig
 		s.DB.First(&config)
 		if checkChannels && (!config.Enabled || strings.TrimSpace(decryptSecret(config.APIKey)) == "") {
-			return 0, errors.New("请先在后台启用 TikHub 采集并配置 API Token")
+			return 0, errors.New("请先在后台启用系统采集并配置 API Token")
 		}
 		estimate += creditsPerPage(config, settings.Collection.Platform) * int64(settings.Collection.Pages)
 	}
@@ -285,7 +285,7 @@ func (s *Server) advanceWorkflowCollection(tx *gorm.DB, run *models.WorkflowRun,
 			return err
 		}
 		if !config.Enabled || strings.TrimSpace(decryptSecret(config.APIKey)) == "" {
-			return finishWorkflowRun(tx, run, "TikHub 采集通道不可用")
+			return finishWorkflowRun(tx, run, "系统采集通道不可用")
 		}
 		request := settings.Collection
 		unit := creditsPerPage(config, request.Platform)

@@ -273,7 +273,7 @@ export default function CreditsPage() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="grid-4" style={{ marginBottom: 4 }}>
               <div className="card" style={{ padding: '14px 16px' }}>
-                <div className="help-text">TikHub 采集</div>
+                <div className="help-text">系统采集</div>
                 <strong className="tabular" style={{ fontSize: 16 }}>{collectPrice} 积分 / 页</strong>
                 <div className="help-text">按实际拉取页数实扣</div>
               </div>

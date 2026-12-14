@@ -174,7 +174,7 @@ func (s *Server) processCollectionBatch(ctx context.Context, batchID uint) {
 	s.DB.First(&tk)
 	if !tk.Enabled {
 		if !appIsDev() || batch.Mode == "workflow" {
-			s.failCollection(batchID, "后台尚未启用 TikHub 采集通道")
+			s.failCollection(batchID, "后台尚未启用系统采集通道")
 			return
 		}
 		time.Sleep(500 * time.Millisecond)

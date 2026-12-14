@@ -506,7 +506,7 @@ export default function WorkflowPanel({ onPreviewAsset }: { onPreviewAsset: (ass
                     <input className="input" type="number" min={0} max={365} required value={form.collection.days} onChange={(event) => setForm({ ...form, collection: { ...form.collection, days: Number(event.target.value) } })} />
                   </label>
                 </div>
-                {config && !config.collection.enabled ? <p className="help-text">运行采集前需在后台启用 TikHub 通道。</p> : null}
+                {config && !config.collection.enabled ? <p className="help-text">运行采集前需在后台启用系统采集通道。</p> : null}
               </fieldset>
             ) : null}
 

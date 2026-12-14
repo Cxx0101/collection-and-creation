@@ -27,7 +27,7 @@ const NAV = [
     section: '核心基础设施配置',
     items: [
       { to: '/providers', label: '多供应商大模型与定价', Icon: CpuIcon },
-      { to: '/collection', label: 'TikHub 采集与热度', Icon: SearchIcon },
+      { to: '/collection', label: '系统采集与热度', Icon: SearchIcon },
       { to: '/storage', label: '媒体存储 (OSS/TOS/COS)', Icon: DatabaseIcon },
     ],
   },
@@ -46,7 +46,7 @@ const MOBILE = [
   ['/users', '用户策略'],
   ['/credits', '套餐支付'],
   ['/providers', '模型定价'],
-  ['/collection', 'TikHub'],
+  ['/collection', '系统采集'],
   ['/storage', '存储'],
   ['/jobs', '任务'],
   ['/inspirations', '灵感'],

@@ -37,7 +37,7 @@ export default function LoginPage() {
           独立管理后台 · Admin only
         </span>
         <h1>一处管理全站用户、积分、模型与媒体基础设施</h1>
-        <p>管理注册策略、支付宝/微信支付、TikHub 采集、多供应商模型定价与 OSS/TOS/COS 存储。</p>
+        <p>管理注册策略、支付宝/微信支付、系统采集、多供应商模型定价与 OSS/TOS/COS 存储。</p>
         <div className="admin-login-grid">
           {[
             ['统一积分池', '采集与平台模型共用，可随时调整定价'],

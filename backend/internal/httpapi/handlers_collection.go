@@ -94,11 +94,11 @@ func (s *Server) CreateBatch(c *gin.Context) {
 	}
 	isDev := env("APP_ENV", "development") != "production"
 	if !tk.Enabled && !isDev {
-		Fail(c, 400, "后台尚未启用 TikHub 采集通道")
+		Fail(c, 400, "后台尚未启用系统采集通道")
 		return
 	}
 	if tk.Enabled && decryptSecret(tk.APIKey) == "" {
-		Fail(c, 400, "TikHub API Token 尚未配置")
+		Fail(c, 400, "系统采集 API Token 尚未配置")
 		return
 	}
 	unit := creditsPerPage(tk, req.Platform)
@@ -138,7 +138,7 @@ func (s *Server) insertCollectionBatch(tx *gorm.DB, batch *models.CollectionBatc
 	if err := tx.Create(batch).Error; err != nil {
 		return err
 	}
-	return s.reserveCredits(tx, batch.OwnerUserID, batch.CreditsCharged, "tikhub_collect", fmt.Sprint(batch.ID), fmt.Sprintf("TikHub 采集最多 %d 页 · 单价 %d 积分", batch.Pages, unit))
+	return s.reserveCredits(tx, batch.OwnerUserID, batch.CreditsCharged, "tikhub_collect", fmt.Sprint(batch.ID), fmt.Sprintf("系统采集最多 %d 页 · 单价 %d 积分", batch.Pages, unit))
 }
 
 func (s *Server) ListBatchItems(c *gin.Context) {

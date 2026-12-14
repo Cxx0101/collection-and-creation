@@ -48,7 +48,7 @@ export default function CollectionPage() {
         })
       }
     } catch (error) {
-      toast(error instanceof Error ? error.message : 'TikHub 配置加载失败', 'error')
+      toast(error instanceof Error ? error.message : '系统采集配置加载失败', 'error')
     }
   }, [toast])
 
@@ -57,7 +57,7 @@ export default function CollectionPage() {
   }, [load])
 
   const save = async () => {
-    if (!baseUrl.trim()) return toast('TikHub Base URL 不能为空', 'error')
+    if (!baseUrl.trim()) return toast('系统采集 Base URL 不能为空', 'error')
     setBusy(true)
     try {
       await put('/admin/tikhub', {
@@ -72,7 +72,7 @@ export default function CollectionPage() {
       })
       await load()
       setApiKey('')
-      toast('TikHub 与热度权重配置已生效', 'success')
+      toast('系统采集与热度权重配置已生效', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : '配置保存失败', 'error')
     } finally {
@@ -86,7 +86,7 @@ export default function CollectionPage() {
       const data = await api<{ ok: boolean; message: string; latencyMs?: number; statusCode?: number }>('/admin/tikhub/test', { method: 'POST', body: JSON.stringify({}) })
       toast(`${data.message}${data.statusCode ? ` · HTTP ${data.statusCode}` : ''}${data.latencyMs ? ` · ${data.latencyMs}ms` : ''}`, data.ok ? 'success' : 'error')
     } catch (error) {
-      toast(error instanceof Error ? error.message : 'TikHub 连通测试失败', 'error')
+      toast(error instanceof Error ? error.message : '系统采集连通测试失败', 'error')
     } finally {
       setTesting(false)
     }
@@ -100,8 +100,8 @@ export default function CollectionPage() {
     <section className="view-section active">
       <div className="page-head">
         <div>
-          <h1 className="page-title">TikHub 采集配置与热度算法权重</h1>
-          <p className="page-sub">统一托管 TikHub 上游密钥与可选代理，按采集页数配置前台扣费单价，上限锁定 30 页。</p>
+          <h1 className="page-title">系统采集配置与热度算法权重</h1>
+          <p className="page-sub">统一托管系统采集上游密钥与可选代理，按采集页数配置前台扣费单价，上限锁定 30 页。</p>
         </div>
         <button type="button" className="btn btn-accent" onClick={() => void save()} disabled={busy}>
           {busy ? '正在保存…' : '保存全部采集配置'}
@@ -112,7 +112,7 @@ export default function CollectionPage() {
         <div className="aligned-card">
           <div className="card-body-flex">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>TikHub 上游网关与代理</h2>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>系统采集上游网关与代理</h2>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <span className={`badge ${enabled ? 'badge-success' : 'badge-warning'}`}>{enabled ? '已启用' : '未启用'}</span>
                 <button
@@ -121,17 +121,17 @@ export default function CollectionPage() {
                   aria-checked={enabled}
                   className={`toggle-pill ${enabled ? 'on' : ''}`}
                   onClick={() => setEnabled((current) => !current)}
-                  aria-label="切换 TikHub 启用"
+                  aria-label="切换系统采集启用"
                 />
               </div>
             </div>
             <div className="field">
-              <span className="field-label">TikHub API Base URL</span>
+              <span className="field-label">系统采集 API Base URL</span>
               <input className="input" value={baseUrl} onChange={(event) => setBaseUrl(event.target.value)} />
             </div>
             <div className="field">
-              <span className="field-label">TikHub API Key（AES-GCM 加密 · 不回显）</span>
-              <input className="input" type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={hasApiKey ? '********（已配置）' : '请输入 TikHub API Key'} />
+              <span className="field-label">系统采集 API Key（AES-GCM 加密 · 不回显）</span>
+              <input className="input" type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder={hasApiKey ? '********（已配置）' : '请输入系统采集 API Key'} />
             </div>
             <div className="field">
               <span className="field-label">可选出站代理 Proxy（留空直连）</span>
@@ -151,7 +151,7 @@ export default function CollectionPage() {
           <div className="card-footer-stick">
             <span className="help-text">单页最大上限锁定：30 页</span>
             <button type="button" className="btn btn-outline btn-sm" onClick={() => void test()} disabled={testing}>
-              {testing ? '测试中…' : '测试 TikHub 连通性'}
+              {testing ? '测试中…' : '测试系统采集连通性'}
             </button>
           </div>
         </div>
@@ -172,7 +172,7 @@ export default function CollectionPage() {
               </div>
             ))}
             <div style={{ background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 10, padding: '10px 12px', fontSize: 12, color: 'var(--muted)', lineHeight: 1.6 }}>
-              结算准则：提交按「最大页数 × 单页积分」预冻结，结束按实际成功发起的 TikHub 页数结算，未拉取页数即时退回。采集内容仅会员本人可见。
+              结算准则：提交按「最大页数 × 单页积分」预冻结，结束按实际成功发起的系统采集页数结算，未拉取页数即时退回。采集内容仅会员本人可见。
             </div>
           </div>
           <div className="card-footer-stick">
@@ -215,7 +215,7 @@ export default function CollectionPage() {
           <div className="switch-row">
             <div>
               <strong>真实上游调用</strong>
-              <div className="help-text">后台启用且密钥完整时，服务端调用 TikHub 搜索接口并落库。</div>
+              <div className="help-text">后台启用且密钥完整时，服务端调用系统采集搜索接口并落库。</div>
             </div>
           </div>
           <div className="switch-row">

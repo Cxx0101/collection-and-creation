@@ -97,12 +97,12 @@ func (s *Server) cloneSourceNote(ctx context.Context, ownerID uint, sourceURL st
 	var tk models.TikhubConfig
 	if err := s.DB.First(&tk).Error; err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fmt.Errorf("读取 TikHub 配置失败：%w", err)
+			return nil, fmt.Errorf("读取系统采集配置失败：%w", err)
 		}
-		return nil, errors.New("这条原帖不在个人采集库中，请先采集该笔记或启用 TikHub 通道后再复刻")
+		return nil, errors.New("这条原帖不在个人采集库中，请先采集该笔记或启用系统采集通道后再复刻")
 	}
 	if !tk.Enabled {
-		return nil, errors.New("这条原帖不在个人采集库中，请先采集该笔记或启用 TikHub 通道后再复刻")
+		return nil, errors.New("这条原帖不在个人采集库中，请先采集该笔记或启用系统采集通道后再复刻")
 	}
 	client, err := tikhub.New(tikhub.Config{
 		BaseURL: tk.BaseURL, APIKey: decryptSecret(tk.APIKey), ProxyURL: tk.ProxyURL,
@@ -582,12 +582,12 @@ func (s *Server) refreshCloneDouyinVideo(ctx context.Context, pageURL, destinati
 	var tk models.TikhubConfig
 	if err := s.DB.First(&tk).Error; err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return cloneVideoProbe{}, "", fmt.Errorf("读取 TikHub 配置失败：%w", err)
+			return cloneVideoProbe{}, "", fmt.Errorf("读取系统采集配置失败：%w", err)
 		}
-		return cloneVideoProbe{}, "", errors.New("TikHub 直链刷新未启用")
+		return cloneVideoProbe{}, "", errors.New("系统直链刷新未启用")
 	}
 	if !tk.Enabled {
-		return cloneVideoProbe{}, "", errors.New("TikHub 直链刷新未启用")
+		return cloneVideoProbe{}, "", errors.New("系统直链刷新未启用")
 	}
 	client, err := tikhub.New(tikhub.Config{
 		BaseURL: tk.BaseURL, APIKey: decryptSecret(tk.APIKey), ProxyURL: tk.ProxyURL,
@@ -599,7 +599,7 @@ func (s *Server) refreshCloneDouyinVideo(ctx context.Context, pageURL, destinati
 	defer cancel()
 	video, err := client.DouyinVideo(refreshCtx, tikhub.DouyinVideoID(pageURL), pageURL)
 	if err != nil {
-		return cloneVideoProbe{}, "", fmt.Errorf("TikHub 直链刷新失败：%w", err)
+		return cloneVideoProbe{}, "", fmt.Errorf("系统直链刷新失败：%w", err)
 	}
 	downloadCtx, downloadCancel := context.WithTimeout(ctx, 90*time.Second)
 	defer downloadCancel()
