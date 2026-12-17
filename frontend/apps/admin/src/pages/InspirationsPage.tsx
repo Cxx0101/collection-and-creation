@@ -123,6 +123,11 @@ export default function InspirationsPage() {
   const [reviewNote, setReviewNote] = useState('')
   const [reviewBusy, setReviewBusy] = useState(false)
   const [reviewError, setReviewError] = useState('')
+  const [previewCard, setPreviewCard] = useState<Card | null>(null)
+  const [previewDetail, setPreviewDetail] = useState<Detail | null>(null)
+  const [previewIndex, setPreviewIndex] = useState(0)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const previewRequest = useRef<AbortController | null>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const editRequest = useRef<AbortController | null>(null)
   const analysisRequest = useRef<AbortController | null>(null)
@@ -174,6 +179,7 @@ export default function InspirationsPage() {
   }, [load])
   useEffect(() => () => {
     editRequest.current?.abort()
+    previewRequest.current?.abort()
     analysisRequest.current?.abort()
     objectUrls.current.forEach((url) => URL.revokeObjectURL(url))
   }, [])
@@ -191,6 +197,35 @@ export default function InspirationsPage() {
     if (analysisRequest.current) return
     setError('')
     setEditing(emptyDraft())
+  }
+
+  const openPreview = async (item: Card) => {
+    previewRequest.current?.abort()
+    const request = new AbortController()
+    previewRequest.current = request
+    setPreviewCard(item)
+    setPreviewDetail(null)
+    setPreviewIndex(0)
+    setPreviewLoading(true)
+    try {
+      const detail = await api<Detail>(`/admin/inspirations/${item.id}`, { signal: request.signal })
+      if (!request.signal.aborted) {
+        setPreviewDetail(detail)
+        setPreviewIndex(detail.coverIndex >= 0 && detail.coverIndex < detail.media.length ? detail.coverIndex : 0)
+      }
+    } catch (err) {
+      if (!request.signal.aborted) toast(err instanceof Error ? err.message : '作品详情加载失败', 'error')
+    } finally {
+      if (!request.signal.aborted) setPreviewLoading(false)
+    }
+  }
+
+  const closePreview = () => {
+    previewRequest.current?.abort()
+    setPreviewLoading(false)
+    setPreviewCard(null)
+    setPreviewDetail(null)
+    setPreviewIndex(0)
   }
 
   const openEdit = async (id: number) => {
@@ -553,10 +588,21 @@ export default function InspirationsPage() {
           {items.map((item) => (
             <article className="aligned-card inspiration-admin-card" key={item.id}>
               <div className="inspiration-admin-cover">
-                {item.coverUrl ? item.kind === 'video'
-                  ? <video src={item.coverUrl} muted preload="metadata" />
-                  : <img src={item.coverUrl} alt={item.title} loading="lazy" />
-                  : <span>暂无封面</span>}
+                {item.coverUrl ? (
+                  <button
+                    type="button"
+                    className="inspiration-admin-cover-btn"
+                    onClick={() => void openPreview(item)}
+                    aria-label={item.kind === 'video' ? `播放视频：${item.title}` : `查看大图：${item.title}`}
+                  >
+                    {item.kind === 'video'
+                      ? <video src={item.coverUrl} muted preload="metadata" />
+                      : <img src={item.coverUrl} alt={item.title} loading="lazy" />}
+                    {item.kind === 'video' ? (
+                      <span className="inspiration-admin-play" aria-hidden="true">▶</span>
+                    ) : null}
+                  </button>
+                ) : <span>暂无封面</span>}
                 <span className={`badge ${item.published ? 'badge-success' : item.reviewStatus === 'rejected' ? 'badge-danger' : 'badge-warning'}`}>
                   {item.published ? '已发布' : item.reviewStatus === 'rejected' ? '未通过' : item.submitter ? '待审核' : '草稿'}
                 </span>
@@ -711,11 +757,15 @@ export default function InspirationsPage() {
               <div className="inspiration-media-editor">
                 {editing.media.map((item, index) => (
                   <div className={`inspiration-media-item ${editing.coverIndex === index ? 'is-cover' : ''}`} key={`${item.key}-${item.preview}`}>
-                    <button type="button" className="inspiration-media-preview" disabled={editing.media.length === 1} onClick={() => setEditing({ ...editing, coverIndex: index })} aria-label={`设置 ${item.name} 为封面`} aria-pressed={editing.coverIndex === index}>
-                      {editing.kind === 'video'
-                        ? <video src={item.preview} muted preload="metadata" />
-                        : <img src={item.preview} alt={item.name} />}
-                    </button>
+                    {editing.kind === 'video' ? (
+                      <div className="inspiration-media-preview is-video">
+                        <video src={item.preview} controls playsInline preload="metadata" />
+                      </div>
+                    ) : (
+                      <button type="button" className="inspiration-media-preview" disabled={editing.media.length === 1} onClick={() => setEditing({ ...editing, coverIndex: index })} aria-label={`设置 ${item.name} 为封面`} aria-pressed={editing.coverIndex === index}>
+                        <img src={item.preview} alt={item.name} />
+                      </button>
+                    )}
                     <span className="inspiration-media-name" title={item.name}>{item.name}</span>
                     <div className="inspiration-media-tools">
                       {editing.media.length > 1 ? (
@@ -842,6 +892,13 @@ export default function InspirationsPage() {
       >
         <div className="inspiration-editor">
           {reviewError ? <div className="inspiration-editor-error" role="alert">{reviewError}</div> : null}
+          {reviewTarget?.coverUrl ? (
+            <div className="inspiration-review-media">
+              {reviewTarget.kind === 'video'
+                ? <video key={reviewTarget.coverUrl} src={reviewTarget.coverUrl} controls playsInline preload="metadata" />
+                : <img src={reviewTarget.coverUrl} alt={reviewTarget.title} />}
+            </div>
+          ) : null}
           <p className="help-text" style={{ margin: 0 }}>
             {reviewAction === 'approve'
               ? `「${reviewTarget?.title || ''}」通过后会立即展示在前台灵感页。`
@@ -859,6 +916,103 @@ export default function InspirationsPage() {
             />
           </label>
         </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(previewCard)}
+        title={previewCard ? `${previewCard.kind === 'video' ? '视频预览' : '作品预览'} · ${previewCard.title}` : '作品预览'}
+        wide
+        onClose={closePreview}
+        footer={previewCard ? (
+          <>
+            <button type="button" className="btn btn-outline" onClick={closePreview}>关闭</button>
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={editorBusy || loadingEdit}
+              onClick={() => {
+                const targetId = previewCard.id
+                closePreview()
+                void openEdit(targetId)
+              }}
+            >
+              编辑
+            </button>
+            {previewCard.submitter && previewCard.reviewStatus !== 'rejected' ? (
+              <button
+                type="button"
+                className="btn btn-danger-outline"
+                disabled={reviewBusy}
+                onClick={() => {
+                  const target = previewCard
+                  closePreview()
+                  openReview(target, 'reject')
+                }}
+              >
+                {previewCard.published ? '下架' : '驳回'}
+              </button>
+            ) : null}
+            {previewCard.submitter && previewCard.reviewStatus !== 'approved' ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={reviewBusy}
+                onClick={() => {
+                  const target = previewCard
+                  closePreview()
+                  openReview(target, 'approve')
+                }}
+              >
+                通过
+              </button>
+            ) : null}
+          </>
+        ) : null}
+      >
+        {previewCard ? (() => {
+          const activeMedia = previewDetail?.media[previewIndex]?.url || previewCard.coverUrl
+          return (
+            <div className="inspiration-preview-body">
+              <div className="inspiration-preview-stage">
+                {activeMedia ? previewCard.kind === 'video' ? (
+                  <video key={activeMedia} src={activeMedia} controls autoPlay playsInline preload="metadata" />
+                ) : (
+                  <img src={activeMedia} alt={previewCard.title} />
+                ) : <span className="help-text">暂无媒体文件</span>}
+              </div>
+              {previewDetail && previewDetail.media.length > 1 ? (
+                <div className="inspiration-preview-thumbs">
+                  {previewDetail.media.map((media, idx) => (
+                    <button
+                      type="button"
+                      key={media.id || idx}
+                      className={`inspiration-preview-thumb ${idx === previewIndex ? 'active' : ''}`}
+                      onClick={() => setPreviewIndex(idx)}
+                      aria-label={`查看第 ${idx + 1} 张图片`}
+                    >
+                      <img src={media.url} alt={media.name} />
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <div className="inspiration-preview-meta">
+                <span>类型：{previewCard.kind === 'image' ? `${previewCard.mediaCount} 张图片` : WORK_TYPES[previewCard.kind].label}</span>
+                <span>分类：{previewCard.category || '未分类'}</span>
+                {previewCard.submitter ? (
+                  <span>投稿人：{previewCard.submitter.nickname || previewCard.submittedName || previewCard.submitter.phone}</span>
+                ) : null}
+              </div>
+              {previewLoading ? (
+                <p className="help-text" style={{ margin: 0 }}>正在加载提示词与完整信息…</p>
+              ) : previewDetail?.prompt ? (
+                <div className="inspiration-preview-prompt">
+                  <strong>{previewCard.kind === 'video' ? '分镜脚本（提示词）' : '共用提示词'}</strong>
+                  <p>{previewDetail.prompt}</p>
+                </div>
+              ) : null}
+            </div>
+          )
+        })() : null}
       </Modal>
     </section>
   )

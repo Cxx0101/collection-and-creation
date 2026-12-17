@@ -378,10 +378,14 @@
     .inspiration-category-form .input { flex: 1; min-width: 0; }
     .inspiration-admin-card { width: 100%; max-width: 270px; padding: 0; overflow: hidden; gap: 0; }
     .inspiration-admin-cover { position: relative; flex: 0 0 156px; height: 156px; min-height: 0; overflow: hidden; background: var(--bg-subtle); }
+    .inspiration-admin-cover-btn { position: relative; display: block; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; }
+    .inspiration-admin-cover-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
     .inspiration-admin-cover img,
     .inspiration-admin-cover video { display: block; width: 100%; height: 100%; object-fit: contain; }
+    .inspiration-admin-play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); display: grid; place-items: center; width: 40px; height: 40px; padding-left: 3px; border-radius: 999px; background: rgba(15, 23, 42, .68); color: #FFFFFF; font-size: 14px; box-shadow: 0 4px 14px rgba(15, 23, 42, .25); transition: transform .16s ease, background .16s ease; pointer-events: none; }
+    .inspiration-admin-cover-btn:hover .inspiration-admin-play { transform: translate(-50%, -50%) scale(1.08); background: rgba(15, 23, 42, .85); }
     .inspiration-admin-cover > span:first-child:not(.badge) { display: grid; height: 100%; place-items: center; color: var(--muted); font-size: 12px; }
-    .inspiration-admin-cover .badge { position: absolute; top: 10px; right: 10px; }
+    .inspiration-admin-cover .badge { position: absolute; top: 10px; right: 10px; pointer-events: none; }
     .inspiration-admin-copy { display: grid; gap: 3px; padding: 11px 12px 8px; }
     .inspiration-admin-copy > span { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
     .inspiration-admin-copy .inspiration-admin-submitter { color: #9A3F33; font-size: 11px; }
@@ -409,8 +413,24 @@
     .inspiration-media-item { position: relative; display: grid; min-width: 0; gap: 5px; padding: 6px; border: 1px solid var(--border); border-radius: 9px; background: #FFFFFF; }
     .inspiration-media-item.is-cover { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
     .inspiration-media-preview { overflow: hidden; width: 100%; aspect-ratio: 1; border-radius: 6px; background: var(--bg-subtle); }
+    .inspiration-media-preview.is-video { aspect-ratio: 16 / 10; background: #09090B; }
     .inspiration-media-preview img,
     .inspiration-media-preview video { width: 100%; height: 100%; display: block; object-fit: contain; }
+    .inspiration-review-media { overflow: hidden; border-radius: 10px; background: #09090B; max-height: 300px; display: grid; place-items: center; }
+    .inspiration-review-media video,
+    .inspiration-review-media img { width: 100%; max-height: 300px; display: block; object-fit: contain; }
+    .inspiration-preview-body { display: grid; gap: 14px; }
+    .inspiration-preview-stage { overflow: hidden; border-radius: 12px; background: #09090B; display: grid; place-items: center; min-height: 260px; max-height: 60vh; }
+    .inspiration-preview-stage video,
+    .inspiration-preview-stage img { width: 100%; max-height: 60vh; display: block; object-fit: contain; }
+    .inspiration-preview-thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+    .inspiration-preview-thumb { width: 58px; height: 58px; padding: 2px; border: 1.5px solid var(--border); border-radius: 8px; background: var(--bg-subtle); cursor: pointer; overflow: hidden; }
+    .inspiration-preview-thumb.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .inspiration-preview-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 5px; display: block; }
+    .inspiration-preview-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--muted); font-size: 12.5px; }
+    .inspiration-preview-prompt { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-subtle); }
+    .inspiration-preview-prompt strong { font-size: 12.5px; color: var(--ink); }
+    .inspiration-preview-prompt p { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-secondary); white-space: pre-wrap; max-height: 180px; overflow-y: auto; }
     .inspiration-media-name { overflow: hidden; padding: 0 2px; color: var(--muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
     .inspiration-media-tools { display: flex; justify-content: space-between; gap: 4px; }
     .inspiration-media-tools .text-button { font-size: 11px; }
