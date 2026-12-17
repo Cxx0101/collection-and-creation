@@ -147,6 +147,7 @@ export function InspirationPage() {
   const location = useLocation()
   const [uploadOpen, setUploadOpen] = useState(false)
   const [submissionsOpen, setSubmissionsOpen] = useState(false)
+  const [galleryVersion, setGalleryVersion] = useState(0)
   const uploadPolicy = config?.inspirationUpload
 
   const applyFilters = (keyword: string, nextCategory: string) => {
@@ -204,7 +205,7 @@ export function InspirationPage() {
         ))}
       </div>
       <InspirationGallery
-        key={JSON.stringify([submitted, category])}
+        key={JSON.stringify([submitted, category, galleryVersion])}
         submitted={submitted}
         category={category}
         onCategories={setCategories}
@@ -215,7 +216,7 @@ export function InspirationPage() {
         policy={uploadPolicy}
         categories={[...new Set([...(uploadPolicy?.categories ?? []), ...categories])]}
         onClose={() => setUploadOpen(false)}
-        onSubmitted={() => setSubmissionsOpen(true)}
+        onSubmitted={() => setGalleryVersion((v) => v + 1)}
       />
       <InspirationSubmissionsDialog open={submissionsOpen} onClose={() => setSubmissionsOpen(false)} />
     </section>
@@ -389,7 +390,7 @@ function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitte
     setError('')
     try {
       await api('/inspiration-uploads', { method: 'POST', body: form })
-      toast('已提交审核，可在「我的投稿」查看进度', 'success')
+      toast('作品已发布，现已展示在灵感广场', 'success')
       onClose()
       onSubmitted()
     } catch (err) {
@@ -440,7 +441,7 @@ function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitte
           <>
             <button type="button" className="btn btn-outline" disabled={busy} onClick={() => setFormVersion(null)}>返回协议</button>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void submit()}>
-              {busy ? '提交中…' : '提交审核'}
+              {busy ? '发布中…' : '确认发布'}
             </button>
           </>
         )
@@ -456,7 +457,7 @@ function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitte
           {error ? <div className="inspiration-editor-error" role="alert">{error}</div> : null}
           <div className="inspiration-agreement-head">
             <strong>{policy.title}</strong>
-            <span>投稿作品需经过人工审核，通过后才会展示在灵感广场。</span>
+            <span>提交后将直接展示在灵感广场，平台发现违规内容时有权下架。</span>
           </div>
           <div className="inspiration-agreement-content" tabIndex={0}>{policy.content}</div>
           <label className="inspiration-agreement-check">
@@ -541,7 +542,7 @@ function InspirationUploadDialog({ open, policy, categories, onClose, onSubmitte
               maxLength={4000}
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
-              placeholder="介绍创作思路、提示词或使用场景，审核通过后会用于「做同款」。"
+              placeholder="介绍创作思路、提示词或使用场景，发布后会用于「做同款」。"
             />
           </label>
         </div>
@@ -593,7 +594,7 @@ function InspirationSubmissionsDialog({ open, onClose }: { open: boolean; onClos
           ) : (
             <div className="inspiration-upload-empty">
               <strong>还没有投稿记录</strong>
-              <span>提交作品后可以在这里查看审核进度。</span>
+              <span>提交作品后可以在这里查看已发布记录。</span>
             </div>
           )}
     </Modal>

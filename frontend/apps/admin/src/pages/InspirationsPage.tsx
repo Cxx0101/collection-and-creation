@@ -516,8 +516,8 @@ export default function InspirationsPage() {
             <strong>{uploadSettings?.title || '灵感作品上传协议'}</strong>
             <p>{uploadSettings
               ? uploadSettings.enabled
-                ? '已开启：前台灵感页会显示「上传作品」入口，用户同意协议后可提交审核。'
-                : '已关闭：前台不会显示上传入口，已提交的作品仍可在这里审核。'
+                ? '已开启：前台灵感页会显示「上传作品」入口，用户同意协议后可直接发布到灵感广场。'
+                : '已关闭：前台不会显示上传入口，已有用户投稿仍可在这里编辑或下架。'
               : '正在读取投稿设置…'}</p>
           </div>
         </div>

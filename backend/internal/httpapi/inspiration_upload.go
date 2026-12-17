@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -13,8 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"sparkstudio/backend/internal/models"
 )
@@ -22,7 +19,6 @@ import (
 const (
 	inspirationUploadTitleDefault  = "灵感作品上传协议"
 	inspirationUploadContentMax    = 8000
-	inspirationUploadPendingLimit  = 6
 	inspirationUploadSubmissionMax = 100
 )
 
@@ -31,7 +27,7 @@ const inspirationAgreementDefault = `欢迎分享你的原创作品。提交前�
 1. 你确认对上传的图片、视频及文字拥有合法权利，或已取得权利人授权；不得上传侵犯他人著作权、商标权、肖像权、隐私权等权益的内容。
 2. 请勿上传违法、暴力、色情、歧视、虚假宣传或违反平台规范的内容。
 3. 你同意平台在作品展示、推荐和「做同款」等产品功能范围内使用该作品，并可为适配页面进行裁剪、压缩等必要处理。
-4. 作品提交后进入人工审核，审核通过后展示在灵感广场；平台在收到投诉或发现违规时有权下架作品。
+4. 作品提交后将直接展示在灵感广场；平台在收到投诉或发现违规时有权下架作品。
 5. 作品展示不改变作品权利归属，因作品引发的纠纷由上传者自行承担。
 6. 如需撤回作品或更正信息，请联系平台管理员处理。`
 
@@ -132,19 +128,6 @@ func (s *Server) SubmitInspiration(c *gin.Context) {
 		return
 	}
 
-	var pending int64
-	if err := s.DB.WithContext(c.Request.Context()).Model(&models.Inspiration{}).
-		Where("submitter_id = ? AND published_at IS NULL AND review_status = ?", user.ID, "pending").
-		Count(&pending).Error; err != nil {
-		FailWithError(c, http.StatusServiceUnavailable, "投稿状态检查失败", err)
-		return
-	}
-	if pending >= inspirationUploadPendingLimit {
-		Fail(c, http.StatusTooManyRequests,
-			fmt.Sprintf("你还有 %d 个作品待审核，请等待审核完成后再提交", pending))
-		return
-	}
-
 	files := form.File["files"]
 	media, err := prepareInspirationMedia(kind, nil, order, files)
 	if err != nil {
@@ -170,34 +153,13 @@ func (s *Server) SubmitInspiration(c *gin.Context) {
 	row := models.Inspiration{
 		Title: title, Category: category, Kind: kind, Prompt: prompt,
 		Media: media, CoverIndex: 0, Revision: 1,
-		SubmitterID: &submitterID, SubmitterName: name, ReviewStatus: "pending",
+		SubmitterID: &submitterID, SubmitterName: name, ReviewStatus: "approved",
+		PublishedAt:    &now,
 		AgreementTitle: agreementTitle, AgreementHash: currentVersion, AgreementAcceptedAt: &now,
 		CreatedAt: now, UpdatedAt: now,
 	}
-	var errTooManyPending = errors.New("too many pending uploads")
-	var currentPending int64
-	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var owner models.User
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").First(&owner, user.ID).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&models.Inspiration{}).
-			Where("submitter_id = ? AND published_at IS NULL AND review_status = ?", user.ID, "pending").
-			Count(&currentPending).Error; err != nil {
-			return err
-		}
-		if currentPending >= inspirationUploadPendingLimit {
-			return errTooManyPending
-		}
-		return tx.Create(&row).Error
-	})
-	if err != nil {
+	if err := s.DB.WithContext(ctx).Create(&row).Error; err != nil {
 		s.cleanInspirationFiles(ctx, newKeys)
-		if errors.Is(err, errTooManyPending) {
-			Fail(c, http.StatusTooManyRequests,
-				fmt.Sprintf("你还有 %d 个作品待审核，请等待审核完成后再提交", currentPending))
-			return
-		}
 		_ = c.Error(err)
 		FailWithError(c, http.StatusInternalServerError, "投稿保存失败，请稍后重试", err)
 		return
